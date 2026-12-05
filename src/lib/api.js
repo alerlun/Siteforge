@@ -7,7 +7,9 @@ async function authHeader() {
   return token ? { Authorization: `Bearer ${token}` } : {};
 }
 
-export async function callFunction(name, body = {}) {
+// onEvent receives intermediate SSE events (generate-site `progress`) before the final
+// `result`; plain JSON endpoints never call it.
+export async function callFunction(name, body = {}, { onEvent } = {}) {
   const url = `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/${name}`;
   const headers = {
     'Content-Type': 'application/json',
@@ -33,7 +35,7 @@ export async function callFunction(name, body = {}) {
 
   // SSE streaming endpoint — read until result or error event
   if ((res.headers.get('content-type') ?? '').includes('text/event-stream')) {
-    return readSSE(res);
+    return readSSE(res, onEvent);
   }
 
   // Plain JSON (other endpoints)
@@ -57,17 +59,17 @@ function readWithTimeout(reader) {
   return Promise.race([reader.read(), timeout]).finally(() => clearTimeout(timer));
 }
 
-async function readSSE(res) {
+async function readSSE(res, onEvent) {
   const reader = res.body.getReader();
   try {
-    return await readEvents(reader);
+    return await readEvents(reader, onEvent);
   } catch (err) {
     reader.cancel().catch(() => {});
     throw err;
   }
 }
 
-async function readEvents(reader) {
+async function readEvents(reader, onEvent) {
   const decoder = new TextDecoder();
   let buf = '';
   let totalBytes = 0;
@@ -104,6 +106,11 @@ async function readEvents(reader) {
           e.status = parsed.status ?? 502;
           e.data = parsed;
           throw e;
+        }
+        if (parsed.type === 'progress') {
+          // A UI bug must not abort the generation.
+          try { onEvent?.(parsed); } catch (e) { console.error('[readSSE] onEvent failed', e); }
+          continue;
         }
         // type === 'heartbeat': ignore, keeps connection alive
       }

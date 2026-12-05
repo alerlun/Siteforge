@@ -52,6 +52,8 @@ export default function Chat() {
   const [previewUrl, setPreviewUrl] = useState('');
   const [latestSite, setLatestSite] = useState(null);
   const [busy, setBusy] = useState(false);
+  // Latest generate-site progress event ({ mode, step, pct }); null when idle.
+  const [progress, setProgress] = useState(null);
   const [limitHit, setLimitHit] = useState(false);
   const [error, setError] = useState('');
   const [saleOpen, setSaleOpen] = useState(false);
@@ -196,6 +198,7 @@ export default function Chat() {
     const history = historyFor(messages);
     setMessages((prev) => [...prev, userMsg]);
     setInput('');
+    setProgress(null);
     setBusy(true);
 
     // Persist the user message immediately (will get a session_id once function returns).
@@ -228,6 +231,13 @@ export default function Chat() {
         sessionId: activeSessionId,
         leadId,
         currentHtml: html || null,
+      }, {
+        // Only the first event carries `mode`; keep it for the later ones.
+        onEvent: (ev) => setProgress((prev) => ({
+          mode: ev.mode ?? prev?.mode,
+          step: ev.step,
+          pct: ev.pct ?? prev?.pct ?? 0,
+        })),
       });
 
       const newSessionId = data.sessionId;
@@ -293,6 +303,7 @@ export default function Chat() {
       }
     } finally {
       setBusy(false);
+      setProgress(null);
     }
   }
 
@@ -412,7 +423,9 @@ export default function Chat() {
               {messages.map((m, i) => (
                 <Message key={i} role={m.role} content={m.content} />
               ))}
-              {busy && <TypingIndicator />}
+              {busy && (progress?.mode === 'build'
+                ? <GenerationProgress step={progress.step} pct={progress.pct} />
+                : <TypingIndicator />)}
               {limitHit && (
                 <div className="card border-accent p-4 font-mono text-sm">
                   Not enough credits. Balance: {formatCredits(creditBalance)}.{' '}
@@ -593,6 +606,49 @@ function Message({ role, content }) {
       <div className={`max-w-[85%] card p-3 font-mono text-sm whitespace-pre-wrap ${isUser ? 'border-accent' : ''}`}>
         <div className={`label mb-1 ${isUser ? 'text-accent' : ''}`}>{isUser ? 'you' : 'siteforge'}</div>
         <div>{content}</div>
+      </div>
+    </div>
+  );
+}
+
+// Step ids come from generate-site; the wording lives here.
+const BUILD_STEPS = [
+  { id: 'brief', label: 'Reading the brief' },
+  { id: 'concept', label: 'Sketching the concept' },
+  { id: 'styles', label: 'Choosing colors & typography' },
+  { id: 'nav', label: 'Building the navigation' },
+  { id: 'layout', label: 'Starting on the layout' },
+  { id: 'copy', label: 'Writing the copy' },
+  { id: 'footer', label: 'Adding the footer' },
+  { id: 'final', label: 'Doing the final touches' },
+];
+
+function GenerationProgress({ step, pct }) {
+  const current = Math.max(0, BUILD_STEPS.findIndex((s) => s.id === step));
+  return (
+    <div className="card p-4 font-mono text-xs w-full max-w-sm" role="status" aria-live="polite">
+      <ul className="space-y-1.5">
+        {BUILD_STEPS.map((s, i) => {
+          const state = i < current ? 'done' : i === current ? 'current' : 'todo';
+          return (
+            <li
+              key={s.id}
+              className={`flex items-center gap-2 ${
+                state === 'done' ? 'text-text' : state === 'current' ? 'text-accent' : 'text-muted opacity-50'
+              }`}
+            >
+              <span className="w-3 text-center" aria-hidden="true">
+                {state === 'done' ? '✓' : state === 'current'
+                  ? <span className="inline-block w-1.5 h-1.5 bg-accent animate-pulse" />
+                  : '·'}
+              </span>
+              <span>{s.label}</span>
+            </li>
+          );
+        })}
+      </ul>
+      <div className="mt-3 h-0.5 bg-border overflow-hidden" aria-hidden="true">
+        <div className="h-full bg-accent transition-all duration-700" style={{ width: `${pct ?? 0}%` }} />
       </div>
     </div>
   );

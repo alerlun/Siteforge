@@ -402,6 +402,55 @@ function extractHtml(text: string): string {
   return docIdx >= 0 ? candidate.slice(docIdx).trim() : candidate.trim();
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// BUILD PROGRESS — step ids derived from the streamed HTML (the client owns the wording)
+// ─────────────────────────────────────────────────────────────────────────────
+
+// A typical build is ~9 000 output tokens; at ~3.5 chars per token of HTML that is
+// about 31 500 characters. Only used for the progress bar and the "copy" step.
+const EXPECTED_BUILD_CHARS = 31_500;
+const PROGRESS_MIN_INTERVAL_MS = 1_000;
+
+const BUILD_STEPS = ['brief', 'concept', 'styles', 'nav', 'layout', 'copy', 'footer', 'final'] as const;
+type BuildStep = typeof BUILD_STEPS[number];
+
+// Furthest step the text so far has reached. Markers after </style> only count once the
+// CSS is done, so selectors like `nav {` or `footer {` inside <style> do not trigger them.
+function detectBuildStep(text: string): BuildStep {
+  if (!text) return 'brief';
+  const styleOpen = text.search(/<style/i);
+  if (styleOpen < 0) return 'concept';
+  const styleClose = text.search(/<\/style>/i);
+  if (styleClose < 0) return 'styles';
+  const body = text.slice(styleClose);
+  if (/<script|<\/body>/i.test(body) && /<footer/i.test(body)) return 'final';
+  if (/<footer/i.test(body)) return 'footer';
+  if (text.length >= EXPECTED_BUILD_CHARS * 0.5 && /<section|<main/i.test(body)) return 'copy';
+  if (/<section|<main/i.test(body)) return 'layout';
+  if (/<nav|<header/i.test(body)) return 'nav';
+  return 'styles';
+}
+
+// Returns an onText callback that sends a progress event when the step moves forward,
+// or the percentage rises, at most once per second. Steps never go backwards; pct is
+// capped at 95 until the result arrives.
+function buildProgressReporter(send: (ev: { type: 'progress'; step: BuildStep; pct: number }) => void) {
+  let stepIdx = 0;
+  let pct = 0;
+  let lastSent = 0;
+  return (text: string) => {
+    const now = Date.now();
+    if (now - lastSent < PROGRESS_MIN_INTERVAL_MS) return;
+    const idx = Math.max(stepIdx, BUILD_STEPS.indexOf(detectBuildStep(text)));
+    const nextPct = Math.max(pct, Math.min(95, 5 + Math.round((text.length / EXPECTED_BUILD_CHARS) * 90)));
+    if (idx === stepIdx && nextPct === pct) return;
+    stepIdx = idx;
+    pct = nextPct;
+    lastSent = now;
+    send({ type: 'progress', step: BUILD_STEPS[stepIdx], pct });
+  };
+}
+
 // Anthropic Messages API: system prompt is top-level, messages are user/assistant only.
 // Returns both the text content and the token usage reported by the API.
 // Pass systemBlocks to use prompt caching; otherwise system is extracted from messages[].
@@ -412,6 +461,7 @@ async function callClaude(
   maxTokens = 12000,
   systemBlocks?: SystemBlock[],
   model = MODEL,
+  onText?: (textSoFar: string) => void,
 ): Promise<{ text: string; usage: TokenUsage }> {
   const systemParts: string[] = [];
   const convo: Array<{ role: 'user' | 'assistant'; content: string }> = [];
@@ -473,7 +523,10 @@ async function callClaude(
         }
       } else if (ev.type === 'content_block_delta') {
         const d = ev.delta as Record<string, unknown> | undefined;
-        if (d?.type === 'text_delta') fullText += (d.text as string) ?? '';
+        if (d?.type === 'text_delta') {
+          fullText += (d.text as string) ?? '';
+          onText?.(fullText);
+        }
       } else if (ev.type === 'message_delta') {
         const u = ev.usage as Record<string, number> | undefined;
         if (u) usage.output_tokens = u.output_tokens ?? 0;
@@ -589,6 +642,10 @@ Deno.serve(async (req) => {
 
     (async () => {
       let settled = false;
+      // First event: tells the client which step list to show.
+      void sse(isEditMode
+        ? { type: 'progress', mode: 'edit', step: 'edit_read', pct: 5 }
+        : { type: 'progress', mode: 'build', step: 'brief', pct: 2 });
       try {
         let html = '';
         let retried = false;
@@ -622,7 +679,8 @@ Deno.serve(async (req) => {
           }
           buildMessages.push({ role: 'user', content: buildUserMessage });
 
-          const { text: raw, usage: buildUsage } = await callClaude(apiKey, buildMessages, 1.0, 12000, sysBlocks);
+          const reportProgress = buildProgressReporter((ev) => { void sse(ev); });
+          const { text: raw, usage: buildUsage } = await callClaude(apiKey, buildMessages, 1.0, 12000, sysBlocks, MODEL, reportProgress);
           addUsage(totalUsage, buildUsage);
           html = extractHtml(raw);
 
