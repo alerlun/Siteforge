@@ -5,7 +5,7 @@
 // production site), any origins listed in ALLOWED_ORIGINS (comma-separated, e.g.
 // preview domains) and the local dev server. Anything else falls back to APP_URL.
 
-const APP_URL = (Deno.env.get('APP_URL') ?? 'https://siteforge-vert.vercel.app').replace(/\/+$/, '');
+const APP_URL = (Deno.env.get('APP_URL') ?? 'https://siteforge.one').replace(/\/+$/, '');
 
 const allowed = new Set(
   [
