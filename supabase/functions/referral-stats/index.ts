@@ -3,7 +3,7 @@ import { enforce } from '../_shared/ratelimit.ts';
 import { adminClient, getUser } from '../_shared/auth.ts';
 import { errorResponse, fromHttpError } from '../_shared/guards.ts';
 
-const APP_URL = Deno.env.get('APP_URL') ?? 'https://siteforge-vert.vercel.app';
+const APP_URL = Deno.env.get('APP_URL') ?? 'https://siteforge.one';
 
 async function handle(req: Request): Promise<Response> {
   const user = await getUser(req);
