@@ -305,7 +305,7 @@ Inga värden anges här.
 | Stripe | `STRIPE_SECRET_KEY_{TEST,LIVE}`, `STRIPE_PRO_PRICE_ID_{TEST,LIVE}`, `STRIPE_WEBHOOK_SECRET_{TEST,LIVE}` (+ legacy osuffixade) | Supabase Edge secrets; lokalt i `.env.test`/`.env.live` | `_shared/stripe.ts` |
 | Stripe (publik) | `VITE_STRIPE_PUBLISHABLE_KEY` | `.env`; används inte av någon kod i `src/` idag | – |
 | Stripe (i DB) | `config.stripe_publishable_key`, `config.stripe_webhook_secret` | Tabellen `config` (endast service role) | Skrivs av `stripe-switch.js`, läses inte av någon funktion |
-| App-URL | `APP_URL` (valfri, fallback `https://siteforge-vert.vercel.app`) | Supabase Edge secrets | `referral-stats` (värvningslänk) |
+| App-URL | `APP_URL` (valfri, fallback `https://siteforge.one`) | Supabase Edge secrets | `referral-stats` (värvningslänk) |
 | Google Analytics | `VITE_GA_MEASUREMENT_ID` | `.env`, Vercel env (publik) | `src/lib/analytics.js` |
 | Google Fonts | – | Laddas i genererade sajter och appens CSS | CSP tillåter `fonts.googleapis.com`/`fonts.gstatic.com` |
 
