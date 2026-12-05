@@ -52,7 +52,7 @@ export default function Chat() {
   const [previewUrl, setPreviewUrl] = useState('');
   const [latestSite, setLatestSite] = useState(null);
   const [busy, setBusy] = useState(false);
-  // Latest generate-site progress event ({ mode, step, pct }); null when idle.
+  // Latest generate-site progress ({ mode, step, done }); null when idle.
   const [progress, setProgress] = useState(null);
   const [limitHit, setLimitHit] = useState(false);
   const [error, setError] = useState('');
@@ -233,12 +233,15 @@ export default function Chat() {
         currentHtml: html || null,
       }, {
         // Only the first event carries `mode`; keep it for the later ones.
-        onEvent: (ev) => setProgress((prev) => ({
-          mode: ev.mode ?? prev?.mode,
-          step: ev.step,
-          pct: ev.pct ?? prev?.pct ?? 0,
-        })),
+        // The server's pct is ignored: the bar shows perceived progress (GenerationProgress).
+        onEvent: (ev) => setProgress((prev) => ({ mode: ev.mode ?? prev?.mode, step: ev.step })),
       });
+
+      // Let the build bar rush to 100 % before the site replaces it.
+      if (!data.edited) {
+        setProgress((prev) => (prev ? { ...prev, done: true } : prev));
+        await new Promise((r) => setTimeout(r, 900));
+      }
 
       const newSessionId = data.sessionId;
       const site = data.site;
@@ -424,7 +427,7 @@ export default function Chat() {
                 <Message key={i} role={m.role} content={m.content} />
               ))}
               {busy && (progress?.mode === 'build'
-                ? <GenerationProgress step={progress.step} pct={progress.pct} />
+                ? <GenerationProgress step={progress.step} done={Boolean(progress.done)} />
                 : <TypingIndicator />)}
               {limitHit && (
                 <div className="card border-accent p-4 font-mono text-sm">
@@ -623,8 +626,42 @@ const BUILD_STEPS = [
   { id: 'final', label: 'Doing the final touches' },
 ];
 
-function GenerationProgress({ step, pct }) {
-  const current = Math.max(0, BUILD_STEPS.findIndex((s) => s.id === step));
+// Perceived progress, not real progress: the bar runs fast at first, slows down through
+// the long middle, then rushes to the end once the build nears completion. It only reads
+// the real step to know when the end is close.
+//   0–8 s:  0 → 35 % (ease-out, feels instant)
+//   after:  creeps towards 87 % and never stops moving (exponential approach)
+//   footer: at least 88 %; final touches: rushes to 96 %; done: rushes to 100 %
+function perceivedBase(seconds) {
+  if (seconds < 8) {
+    const t = seconds / 8;
+    return 35 * (1 - (1 - t) * (1 - t));
+  }
+  return 35 + 52 * (1 - Math.exp(-(seconds - 8) / 45));
+}
+
+function usePerceivedProgress(step, done) {
+  const startRef = useRef(performance.now());
+  const [pct, setPct] = useState(0);
+  useEffect(() => {
+    const id = setInterval(() => {
+      const base = perceivedBase((performance.now() - startRef.current) / 1000);
+      let target = base;
+      let rush = false;
+      if (done) { target = 100; rush = true; }
+      else if (step === 'final') { target = Math.max(base, 96); rush = true; }
+      else if (step === 'footer') { target = Math.max(base, 88); rush = true; }
+      // Rushing closes 25 % of the gap per tick (~1 s to arrive); otherwise follow the curve.
+      setPct((prev) => (target <= prev ? prev : rush ? prev + (target - prev) * 0.25 : target));
+    }, 100);
+    return () => clearInterval(id);
+  }, [step, done]);
+  return pct;
+}
+
+function GenerationProgress({ step, done }) {
+  const current = done ? BUILD_STEPS.length : Math.max(0, BUILD_STEPS.findIndex((s) => s.id === step));
+  const pct = usePerceivedProgress(step, done);
   return (
     <div className="card p-4 font-mono text-xs w-full max-w-sm" role="status" aria-live="polite">
       <ul className="space-y-1.5">
@@ -633,13 +670,13 @@ function GenerationProgress({ step, pct }) {
           return (
             <li
               key={s.id}
-              className={`flex items-center gap-2 ${
+              className={`flex items-center gap-2 transition-all duration-1000 ease-out ${
                 state === 'done' ? 'text-text' : state === 'current' ? 'text-accent' : 'text-muted opacity-50'
               }`}
             >
               <span className="w-3 text-center" aria-hidden="true">
                 {state === 'done' ? '✓' : state === 'current'
-                  ? <span className="inline-block w-1.5 h-1.5 bg-accent animate-pulse" />
+                  ? <span className="inline-block w-1.5 h-1.5 bg-accent" style={{ animation: 'pulse 2.4s ease-in-out infinite' }} />
                   : '·'}
               </span>
               <span>{s.label}</span>
@@ -648,7 +685,8 @@ function GenerationProgress({ step, pct }) {
         })}
       </ul>
       <div className="mt-3 h-0.5 bg-border overflow-hidden" aria-hidden="true">
-        <div className="h-full bg-accent transition-all duration-700" style={{ width: `${pct ?? 0}%` }} />
+        {/* Short linear transition only smooths the 100 ms ticks; the curve sets the pace. */}
+        <div className="h-full bg-accent transition-[width] duration-200 ease-linear" style={{ width: `${pct}%` }} />
       </div>
     </div>
   );
