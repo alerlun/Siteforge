@@ -7,6 +7,7 @@ import { downloadHtml } from '../lib/utils.js';
 import { estimateCredits, formatCredits, formatCreditsShort, MONTHLY_ALLOWANCE } from '../lib/credits.js';
 import SaleModal from '../components/SaleModal.jsx';
 import SessionsPanel from '../components/SessionsPanel.jsx';
+import { editRequest, optionChanges } from '../lib/optionChanges.js';
 import OptionsPanel, { defaultOptions, optionsFromSaved, optionsPayload } from '../components/OptionsPanel.jsx';
 
 // generate-site accepts at most 40 history messages of up to 4000 chars each
@@ -53,6 +54,9 @@ export default function Chat() {
   // Mobile: a bottom sheet, closed until the Options button is tapped.
   const [optionsOpen, setOptionsOpen] = useState(true);
   const [optionsSheet, setOptionsSheet] = useState(false);
+  // The options the site on screen was built with (null without a site). After reopening
+  // a chat this is the saved panel state, the closest record available.
+  const [builtOptions, setBuiltOptions] = useState(null);
   const [leadId, setLeadId] = useState(initialLeadId);
   const [html, setHtml] = useState('');
   const [previewUrl, setPreviewUrl] = useState('');
@@ -78,7 +82,6 @@ export default function Chat() {
   const genEstimate = html
     ? estimateCredits('edit', html.length)
     : estimateCredits('generation', historyFor(messages).reduce((n, m) => n + m.content.length, 0));
-  const canGenerate = creditBalance >= genEstimate;
   const planLabel = isPro ? '[PRO]' : '[FREE]';
 
   // Load sessions on mount.
@@ -151,6 +154,7 @@ export default function Chat() {
     // Start from defaults so one chat's options never show up in another; a lead's own
     // chat starts from the lead's details.
     setOptions(defaultOptions(sessionLeadId && sessionLeadId === initialLeadId ? initialMeta : null));
+    setBuiltOptions(null);
     if (!id) return;
     const [{ data: msgs }, { data: sites }, { data: sessionRow }] = await Promise.all([
       supabase.from('chat_messages').select('*').eq('session_id', id).order('created_at'),
@@ -167,16 +171,19 @@ export default function Chat() {
       setLatestSite(site);
       setHtml(site.html_output ?? '');
     }
+    let loaded = null;
     if (sessionRow?.options) {
-      setOptions(optionsFromSaved(sessionRow.options));
+      loaded = optionsFromSaved(sessionRow.options);
     } else if (site) {
       // Chats from before options were saved: fall back to the site's business fields.
-      setOptions(defaultOptions({
+      loaded = defaultOptions({
         businessName: site.business_name,
         businessType: site.business_type,
         clientLocation: site.client_location,
-      }));
+      });
     }
+    if (loaded) setOptions(loaded);
+    if (site) setBuiltOptions(loaded);
   }
 
   // Panel changes are saved to the chat (debounced). The chat id is captured at change
@@ -199,6 +206,7 @@ export default function Chat() {
   }
 
   function newSession() {
+    setBuiltOptions(null);
     selectingRef.current = null;
     clearTimeout(optionsSaveTimer.current);
     setActiveSessionId(null);
@@ -226,20 +234,27 @@ export default function Chat() {
     loadSessions();
   }
 
-  async function onSubmit(e) {
+  function onSubmit(e) {
     e.preventDefault();
     if (!input.trim() || busy) return;
+    runGeneration(input.trim(), { estimate: genEstimate, clearInput: true });
+  }
+
+  // action: undefined = the server decides edit vs build; 'edit' = Apply changes;
+  // 'build' = Rebuild with new style. estimate = the credit pre-flight for that action.
+  async function runGeneration(userContent, { action, estimate, clearInput = false } = {}) {
+    if (busy) return;
     setError('');
     setLimitHit(false);
-    if (!canGenerate) {
+    if (creditBalance < estimate) {
       setLimitHit(true);
       return;
     }
-    const userContent = input.trim();
     const userMsg = { role: 'user', content: userContent };
     const history = historyFor(messages);
+    const sentOptions = options;
     setMessages((prev) => [...prev, userMsg]);
-    setInput('');
+    if (clearInput) setInput('');
     setProgress(null);
     setBusy(true);
 
@@ -269,6 +284,7 @@ export default function Chat() {
       const data = await callFunction('generate-site', {
         prompt: userContent,
         options: opts,
+        action: action ?? null,
         // Legacy fields, kept so an older deployed generate-site still gets the basics.
         businessName: business?.name ?? null,
         businessType: business?.type ?? null,
@@ -334,6 +350,9 @@ export default function Chat() {
 
       setHtml(data.html);
       setLatestSite(site);
+      // A build uses every option; Apply changes applied them as an edit. A free-text
+      // edit leaves the panel's pending changes pending.
+      if (!data.edited || action === 'edit') setBuiltOptions(sentOptions);
       setMessages((prev) => [
         ...prev,
         { role: 'assistant', content: assistantContent, siteId: site?.id },
@@ -364,6 +383,9 @@ export default function Chat() {
   const businessForFile = latestSite?.business_name || options.business?.name || 'site';
 
   const hasSite = Boolean(html);
+  const pending = hasSite ? optionChanges(builtOptions, options) : null;
+  const rebuildEstimate = estimateCredits('generation', historyFor(messages).reduce((n, m) => n + m.content.length, 0));
+  const applyEstimate = estimateCredits('edit', html.length);
   useEffect(() => { setOptionsOpen(!hasSite); }, [hasSite]);
 
   // Fullscreen shows the same sandboxed iframe in an overlay. It must not open the blob
@@ -532,6 +554,33 @@ export default function Chat() {
                   <div className="px-4 pb-3 max-h-[40vh] overflow-y-auto">
                     <OptionsPanel options={options} onChange={changeOptions} disabled={busy} />
                   </div>
+                )}
+              </div>
+            )}
+            {pending && (pending.rebuild || pending.edits.length > 0) && (
+              <div className="border-t border-border px-3 py-2 flex items-center justify-between gap-2 font-mono text-xs">
+                <span className="text-muted">
+                  {pending.rebuild ? 'Style or language changed' : `${pending.edits.length} option change${pending.edits.length === 1 ? '' : 's'}`}
+                </span>
+                {pending.rebuild ? (
+                  <button
+                    type="button"
+                    className="btn-primary text-xs px-2 py-1 whitespace-nowrap"
+                    disabled={busy}
+                    title="A new build uses all current options"
+                    onClick={() => runGeneration(pending.rebuildReason, { action: 'build', estimate: rebuildEstimate })}
+                  >
+                    Rebuild with new style · ~{formatCredits(rebuildEstimate)} credits
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="btn-primary text-xs px-2 py-1 whitespace-nowrap"
+                    disabled={busy}
+                    onClick={() => runGeneration(editRequest(pending.edits), { action: 'edit', estimate: applyEstimate })}
+                  >
+                    Apply changes · ~{formatCredits(applyEstimate)} credits
+                  </button>
                 )}
               </div>
             )}

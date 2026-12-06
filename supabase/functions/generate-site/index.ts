@@ -483,7 +483,7 @@ Deno.serve(async (req) => {
     const raw = await readBoundedJson(req, MAX_BODY_BYTES);
     const parsed = generateSiteSchema.safeParse(raw);
     if (!parsed.success) return errorResponse(400, 'invalid_input', parsed.error.flatten());
-    const { prompt, options, history, sessionId, leadId, currentHtml } = parsed.data;
+    const { prompt, options, action, history, sessionId, leadId, currentHtml } = parsed.data;
     // options.business (Options panel) wins per field over the legacy top-level fields,
     // which are still accepted from older clients. Empty strings count as "not set".
     const biz: NonNullable<NonNullable<GenerateOptions['business']>> = options?.business ?? {};
@@ -545,8 +545,13 @@ Deno.serve(async (req) => {
     // message. Done before the reservation so the right action is reserved (an edit costs
     // ~1/3 of a new build). Its tokens are added to the settled total below.
     const totalUsage: TokenUsage = { input_tokens: 0, output_tokens: 0 };
+    // An explicit action from the Options panel skips the classifier.
     let isEditMode = false;
-    if (hasExistingSite) {
+    if (action === 'build') {
+      isEditMode = false;
+    } else if (action === 'edit' && hasExistingSite) {
+      isEditMode = true;
+    } else if (hasExistingSite) {
       try {
         const result = await classifyEditRequest(apiKey, prompt);
         isEditMode = result.isEdit;

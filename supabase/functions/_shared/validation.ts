@@ -32,6 +32,9 @@ export type GenerateOptions = z.infer<typeof generateOptionsSchema>;
 export const generateSiteSchema = z.object({
   prompt: z.string().trim().min(1).max(4000),
   options: generateOptionsSchema.optional().nullable(),
+  // Set by the Options panel's buttons: 'build' = Rebuild, 'edit' = Apply changes.
+  // Absent = the server classifies the message (edit vs new build) as before.
+  action: z.enum(['edit', 'build']).optional().nullable(),
   businessName: trimmedString(120).optional().nullable(),
   businessType: trimmedString(80).optional().nullable(),
   clientLocation: trimmedString(120).optional().nullable(),
