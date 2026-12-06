@@ -2,6 +2,7 @@
 // Every field is optional; untouched options mean "generate as before".
 // Field limits mirror generateOptionsSchema in supabase/functions/_shared/validation.ts.
 import { STYLE_PRESETS } from '../lib/stylePresets.js';
+import { LANGUAGES, SECTIONS, TONES } from '../lib/generatorOptions.js';
 
 const BUSINESS_FIELDS = [
   { key: 'name', label: 'Name', max: 120, placeholder: 'Blue Leaf Coffee' },
@@ -27,6 +28,11 @@ export function businessFromMeta(meta) {
   };
 }
 
+// A fresh panel: business info from the lead (if any), everything else on its default.
+export function defaultOptions(meta) {
+  return { business: businessFromMeta(meta), styleId: null, brandColor: null, tone: null, sections: [], language: null };
+}
+
 // Only the filled-in fields, trimmed; null when nothing is set.
 export function compactBusiness(business) {
   const out = {};
@@ -43,6 +49,10 @@ export function optionsPayload(options) {
   const business = compactBusiness(options?.business);
   if (business) out.business = business;
   if (options?.styleId) out.styleId = options.styleId;
+  if (options?.brandColor) out.brandColor = options.brandColor;
+  if (options?.tone) out.tone = options.tone;
+  if (options?.sections?.length) out.sections = options.sections;
+  if (options?.language) out.language = options.language;
   return Object.keys(out).length ? out : null;
 }
 
@@ -50,9 +60,28 @@ export default function OptionsPanel({ options, onChange, disabled }) {
   const business = options.business ?? EMPTY_BUSINESS;
   const setBusiness = (key, value) => onChange({ ...options, business: { ...business, [key]: value } });
   const styleId = options.styleId ?? null;
+  const selectedPreset = STYLE_PRESETS.find((p) => p.id === styleId);
+  const sections = options.sections ?? [];
 
   return (
     <fieldset disabled={disabled} className="space-y-4">
+      <div>
+        <div className="label mb-2">business info</div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+          {BUSINESS_FIELDS.map((f) => (
+            <label key={f.key} className={`block ${f.key === 'hours' ? 'sm:col-span-2' : ''}`}>
+              <span className="block font-mono text-[11px] uppercase tracking-wider text-muted mb-1">{f.label}</span>
+              <input
+                className="input font-mono text-xs w-full"
+                value={business[f.key] ?? ''}
+                maxLength={f.max}
+                placeholder={f.placeholder}
+                onChange={(e) => setBusiness(f.key, e.target.value)}
+              />
+            </label>
+          ))}
+        </div>
+      </div>
       <div>
         <div className="label mb-2">style</div>
         <div className="grid grid-cols-2 sm:grid-cols-3 gap-2" role="radiogroup" aria-label="Style">
@@ -73,21 +102,77 @@ export default function OptionsPanel({ options, onChange, disabled }) {
         </div>
       </div>
       <div>
-        <div className="label mb-2">business info</div>
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-          {BUSINESS_FIELDS.map((f) => (
-            <label key={f.key} className={`block ${f.key === 'hours' ? 'sm:col-span-2' : ''}`}>
-              <span className="block font-mono text-[11px] uppercase tracking-wider text-muted mb-1">{f.label}</span>
-              <input
-                className="input font-mono text-xs w-full"
-                value={business[f.key] ?? ''}
-                maxLength={f.max}
-                placeholder={f.placeholder}
-                onChange={(e) => setBusiness(f.key, e.target.value)}
-              />
-            </label>
+        <div className="label mb-2">brand color</div>
+        <div className="flex items-center gap-2 font-mono text-xs">
+          <input
+            type="color"
+            aria-label="Brand color"
+            className="w-8 h-8 p-0 border border-border bg-transparent cursor-pointer"
+            value={options.brandColor ?? selectedPreset?.swatches[2] ?? '#c9a84c'}
+            onChange={(e) => onChange({ ...options, brandColor: e.target.value })}
+          />
+          {options.brandColor ? (
+            <>
+              <span>{options.brandColor}</span>
+              <button type="button" className="text-muted hover:text-accent" onClick={() => onChange({ ...options, brandColor: null })}>
+                reset
+              </button>
+            </>
+          ) : (
+            <span className="text-muted">style's accent</span>
+          )}
+        </div>
+      </div>
+      <div>
+        <div className="label mb-2">tone</div>
+        <div className="flex flex-wrap gap-2" role="radiogroup" aria-label="Tone">
+          {[{ id: null, label: 'Auto' }, ...TONES].map((t) => (
+            <Chip
+              key={t.id ?? 'auto'}
+              role="radio"
+              selected={(options.tone ?? null) === t.id}
+              onClick={() => onChange({ ...options, tone: t.id })}
+            >
+              {t.label}
+            </Chip>
           ))}
         </div>
+      </div>
+      <div>
+        <div className="label mb-2">extra sections</div>
+        <div className="flex flex-wrap gap-2">
+          {SECTIONS.map((sec) => {
+            const on = sections.includes(sec.id);
+            return (
+              <Chip
+                key={sec.id}
+                role="checkbox"
+                selected={on}
+                onClick={() => onChange({
+                  ...options,
+                  sections: on ? sections.filter((x) => x !== sec.id) : [...sections, sec.id],
+                })}
+              >
+                {on ? '✓ ' : '+ '}{sec.label}
+              </Chip>
+            );
+          })}
+        </div>
+      </div>
+      <div>
+        <label className="block">
+          <span className="label mb-2 block">language</span>
+          <select
+            className="input font-mono text-xs w-full"
+            value={options.language ?? ''}
+            onChange={(e) => onChange({ ...options, language: e.target.value || null })}
+          >
+            <option value="">Auto (from location)</option>
+            {LANGUAGES.map((l) => (
+              <option key={l.code} value={l.code}>{l.name} — {l.nativeName}</option>
+            ))}
+          </select>
+        </label>
       </div>
     </fieldset>
   );
@@ -112,6 +197,23 @@ function StyleCard({ name, swatches, selected, onSelect }) {
           : <span className="inline-block h-3 text-muted">?</span>}
       </span>
       <span className="block">{name}</span>
+    </button>
+  );
+}
+
+function Chip({ role, selected, onClick, children }) {
+  return (
+    <button
+      type="button"
+      role={role}
+      aria-checked={selected}
+      onClick={onClick}
+      className={`border px-2 py-1 font-mono text-[11px] transition-colors ${
+        selected ? 'border-accent text-accent' : 'border-border text-muted hover:text-text'
+      }`}
+      style={{ borderRadius: 2 }}
+    >
+      {children}
     </button>
   );
 }

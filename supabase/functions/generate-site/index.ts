@@ -7,6 +7,7 @@ import { generateSiteSchema, type GenerateOptions } from '../_shared/validation.
 import { enforce } from '../_shared/ratelimit.ts';
 import { checkReferralActivation } from '../_shared/referral.ts';
 import { STYLE_PRESETS } from '../_shared/style-presets.ts';
+import { LANGUAGES, type LangInfo } from '../_shared/generator-options.ts';
 
 const MAX_BODY_BYTES = 640 * 1024; // currentHtml can be large in edit mode
 
@@ -107,8 +108,7 @@ function addUsage(total: TokenUsage, u: TokenUsage): void {
 // LANGUAGE DETECTION
 // ─────────────────────────────────────────────────────────────────────────────
 
-interface LangInfo { code: string; name: string; nativeName: string; }
-
+// The returned names match _shared/generator-options.json (the Options panel's list).
 function detectLanguage(location: string, businessName: string, prompt: string): LangInfo {
   const t = `${location} ${businessName} ${prompt}`.toLowerCase();
   if (/\b(sweden|sverige|stockholm|göteborg|gothenburg|malmö|karlstad|uppsala|linköping|västerås|örebro|helsingborg|norrköping|jönköping|umeå|lund|borås|sundsvall|gävle|eskilstuna|södertälje|huddinge|nacka|täby|solna|sundbyberg|kista|järfälla|lidingö|botkyrka|haninge|sollentuna|tyresö|upplands|sigtuna|vallentuna|norrtälje|nyköping|värnamo|skövde|trollhättan|halmstad|kalmar|växjö|kristianstad|falun|borlänge|östersund|luleå|gällivare|kiruna)\b/.test(t)) return { code: 'sv', name: 'Swedish', nativeName: 'Svenska' };
@@ -166,21 +166,49 @@ TECHNICAL:
 - Output raw HTML starting with <!DOCTYPE html>. No markdown, no fences, no commentary.`;
 }
 
-// Dynamic content: the chosen (or randomly selected) style + language. Lives in a second
-// block placed AFTER the cached prefix so the prefix remains an exact match.
-function buildSystemBlocks(lang: LangInfo, styleId?: string | null): [SystemBlock, SystemBlock] {
-  const preset = STYLE_PRESETS.find((p) => p.id === styleId)
+const TONE_PROMPTS: Record<string, string> = {
+  professional: 'Professional: precise, confident, trustworthy. Short sentences, no slang, no exclamation marks.',
+  friendly: 'Friendly: warm and welcoming, like a neighbour who knows the trade. Plain words, second person ("you").',
+  luxurious: 'Luxurious: refined, understated, exclusive. Evocative sensory language, never pushy or salesy.',
+  playful: 'Playful: light, witty and energetic. Puns and personality are welcome, but stay clear about what is offered.',
+};
+
+const SECTION_PROMPTS: Record<string, string> = {
+  pricing: 'Pricing: 3 clear packages or a price list with realistic prices in the local currency.',
+  faq: 'FAQ: 5–7 questions real customers of this business would ask, with specific answers.',
+  gallery: 'Gallery: a responsive grid of 6 styled image placeholders with captions (no external images).',
+  hours: 'Opening hours: a clear weekly table. Use the hours from the brief; if none are given, write "Contact us for opening hours" instead of inventing times.',
+  contact: 'Contact form: name, email, phone and message fields; on submit, prevent the default and show a thank-you message (no backend).',
+  map: 'Map: a location block with the address and a button linking to https://www.google.com/maps/search/?api=1&query=<URL-encoded address>. No iframe or embedded map.',
+};
+
+// Dynamic content: the chosen (or randomly selected) style, the user's options and the
+// language. Lives in a second block placed AFTER the cached prefix so the prefix remains
+// an exact match. With no options set the text is the same as before options existed.
+function buildSystemBlocks(lang: LangInfo, options?: GenerateOptions | null): [SystemBlock, SystemBlock] {
+  const preset = STYLE_PRESETS.find((p) => p.id === options?.styleId)
     ?? STYLE_PRESETS[Math.floor(Math.random() * STYLE_PRESETS.length)];
+  const parts = [
+    `SELECTED STYLE: ${preset.name}\n- Colors: ${preset.palette}\n- Type: ${preset.typography}\n- Layout: ${preset.layout}`,
+  ];
+  if (options?.brandColor) {
+    parts.push(`BRAND COLOR: Use ${options.brandColor} as the accent colour instead of the preset's accent (buttons, links, highlights). Keep the preset's background and text colours, and keep text on the accent readable.`);
+  }
+  if (options?.tone && TONE_PROMPTS[options.tone]) {
+    parts.push(`TONE OF VOICE: ${TONE_PROMPTS[options.tone]}`);
+  }
+  const extra = (options?.sections ?? []).filter((s) => SECTION_PROMPTS[s]);
+  if (extra.length) {
+    parts.push(`EXTRA SECTIONS: Besides the required sections, include these, placed between the testimonial and the CTA:\n${extra.map((s) => `- ${SECTION_PROMPTS[s]}`).join('\n')}`);
+  }
+  parts.push(`LANGUAGE: Write every visible word in ${lang.name} (${lang.nativeName}). Code excepted.`);
   return [
     {
       type: 'text',
       text: buildStaticSystemBlock(),
       cache_control: { type: 'ephemeral' },
     },
-    {
-      type: 'text',
-      text: `SELECTED STYLE: ${preset.name}\n- Colors: ${preset.palette}\n- Type: ${preset.typography}\n- Layout: ${preset.layout}\n\nLANGUAGE: Write every visible word in ${lang.name} (${lang.nativeName}). Code excepted.`,
-    },
+    { type: 'text', text: parts.join('\n\n') },
   ];
 }
 
@@ -490,7 +518,9 @@ Deno.serve(async (req) => {
         ? '\nShow the phone, address and opening hours above exactly as written (contact section and footer). Do not invent other contact details.'
         : '')
       : `Business context: ${prompt.slice(0, 300)}`;
-    const lang = detectLanguage(clientLocation ?? '', businessName ?? '', prompt);
+    // An explicit language from the Options panel wins; otherwise detect as before.
+    const lang = LANGUAGES.find((l) => l.code === options?.language)
+      ?? detectLanguage(clientLocation ?? '', businessName ?? '', prompt);
 
     const hasExistingSite = typeof currentHtml === 'string'
       && /<!DOCTYPE\s+html/i.test(currentHtml)
@@ -587,7 +617,7 @@ Deno.serve(async (req) => {
         } else {
           // ── BUILD: generate the website directly from the business info ────
           const buildUserMessage = `${businessInfoBlock}\n\n${prompt}`;
-          const sysBlocks = buildSystemBlocks(lang, options?.styleId);
+          const sysBlocks = buildSystemBlocks(lang, options);
           const buildMessages: Array<{ role: string; content: string }> = [];
           if (Array.isArray(history)) {
             for (const m of history) {

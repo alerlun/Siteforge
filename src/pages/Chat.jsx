@@ -7,7 +7,7 @@ import { downloadHtml } from '../lib/utils.js';
 import { estimateCredits, formatCredits, formatCreditsShort, MONTHLY_ALLOWANCE } from '../lib/credits.js';
 import SaleModal from '../components/SaleModal.jsx';
 import SessionsPanel from '../components/SessionsPanel.jsx';
-import OptionsPanel, { businessFromMeta, optionsPayload } from '../components/OptionsPanel.jsx';
+import OptionsPanel, { businessFromMeta, defaultOptions, optionsPayload } from '../components/OptionsPanel.jsx';
 
 // generate-site accepts at most 40 history messages of up to 4000 chars each
 // (_shared/validation.ts); longer chats send only the most recent ones.
@@ -47,8 +47,8 @@ export default function Chat() {
 
   const [messages, setMessages] = useState([]);
   const [input, setInput] = useState(initialPrompt);
-  // Options panel state: { business: { name, type, location, phone, address, hours }, styleId }.
-  const [options, setOptions] = useState(() => ({ business: businessFromMeta(initialMeta), styleId: null }));
+  // Options panel state, see defaultOptions() in OptionsPanel.jsx.
+  const [options, setOptions] = useState(() => defaultOptions(initialMeta));
   // Desktop: open in a new chat without a site, collapsed once a site exists.
   // Mobile: a bottom sheet, closed until the Options button is tapped.
   const [optionsOpen, setOptionsOpen] = useState(true);
@@ -175,7 +175,7 @@ export default function Chat() {
     setLatestSite(null);
     setError('');
     setLimitHit(false);
-    setOptions({ business: businessFromMeta(initialMeta), styleId: null });
+    setOptions(defaultOptions(initialMeta));
   }
 
   async function deleteSession(id) {

@@ -1,5 +1,6 @@
 import { z } from 'https://esm.sh/zod@3.23.8';
 import { STYLE_PRESETS } from './style-presets.ts';
+import { LANGUAGE_CODES, SECTION_IDS, TONE_IDS } from './generator-options.ts';
 
 const STYLE_PRESET_IDS = new Set(STYLE_PRESETS.map((p) => p.id));
 
@@ -18,6 +19,13 @@ export const generateOptionsSchema = z.object({
   }).optional().nullable(),
   // A preset id from style-presets.json; null/absent = random pick.
   styleId: z.string().refine((id) => STYLE_PRESET_IDS.has(id), 'unknown style').optional().nullable(),
+  // Replaces the preset's accent colour.
+  brandColor: z.string().regex(/^#[0-9a-f]{6}$/i).optional().nullable(),
+  tone: z.enum(TONE_IDS).optional().nullable(),
+  // Extra sections on top of the base ones (hero, trust, services, testimonial, CTA, footer).
+  sections: z.array(z.enum(SECTION_IDS)).max(SECTION_IDS.length).optional().nullable(),
+  // Language code; null/absent = detect from location/name/prompt.
+  language: z.enum(LANGUAGE_CODES).optional().nullable(),
 });
 export type GenerateOptions = z.infer<typeof generateOptionsSchema>;
 
