@@ -712,7 +712,7 @@ export default function Chat() {
       disabled={busy}
     />
   );
-  // 📎 and Ctrl+V add inspiration (switchable on the thumbnail).
+  // The Attach button and Ctrl+V add inspiration (switchable on the thumbnail).
   const attachInputRef = useRef(null);
   function onPasteImages(e) {
     const files = [...(e.clipboardData?.files ?? [])].filter((f) => f.type.startsWith('image/'));
@@ -928,7 +928,7 @@ export default function Chat() {
             </div>
             {showAttachStrip && (
               <div className="border-t border-border px-3 pt-2 flex items-center gap-2 font-mono text-[11px] text-muted overflow-x-auto">
-                <span className="shrink-0">attached:</span>
+                <span className="label shrink-0">attached</span>
                 {assets.map((a) => (
                   <img
                     key={a.id}
@@ -938,10 +938,10 @@ export default function Chat() {
                     className={`w-8 h-8 object-cover border shrink-0 ${a.kind === 'reference' ? 'border-dashed border-muted' : 'border-border'}`}
                   />
                 ))}
-                {uploads.length > 0 && <span className="shrink-0">uploading {uploads.length}…</span>}
+                {uploads.length > 0 && <span className="label shrink-0">uploading {uploads.length}…</span>}
                 {html && (
-                  <button type="button" className="shrink-0 hover:text-accent underline underline-offset-2" onClick={() => openChip('images')}>
-                    manage
+                  <button type="button" className="label shrink-0 hover:text-accent" onClick={() => openChip('images')}>
+                    manage →
                   </button>
                 )}
               </div>
@@ -970,11 +970,10 @@ export default function Chat() {
                   type="button"
                   className="btn text-xs px-2 py-1"
                   title="Attach inspiration images (or paste with Ctrl+V)"
-                  aria-label="Attach images"
                   disabled={busy}
                   onClick={() => attachInputRef.current?.click()}
                 >
-                  📎
+                  Attach
                 </button>
                 <input
                   ref={attachInputRef}
@@ -1003,7 +1002,7 @@ export default function Chat() {
               title="Show preview"
               className="shrink-0 w-10 border-l border-border flex flex-col items-center gap-3 py-4 font-mono text-xs uppercase tracking-widest text-muted hover:text-accent hover:bg-surface"
             >
-              <span aria-hidden="true">◂</span>
+              <span aria-hidden="true">←</span>
               <span style={{ writingMode: 'vertical-rl' }}>Preview</span>
               {html && <span className="w-1.5 h-1.5 bg-accent" aria-label="site ready" />}
             </button>
@@ -1025,7 +1024,7 @@ export default function Chat() {
                     title="Fold the preview to the side"
                     onClick={() => setPreviewCollapsed(true)}
                   >
-                    Hide ▸
+                    Hide →
                   </button>
                 )}
                 <button

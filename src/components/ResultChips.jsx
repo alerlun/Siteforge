@@ -8,26 +8,27 @@ import {
 } from './OptionFields.jsx';
 
 export const CHIPS = [
-  { id: 'style', label: '🎨 Style', title: 'Style' },
-  { id: 'business', label: '✏️ Business info', title: 'Business info' },
-  { id: 'sections', label: '➕ Section', title: 'Sections' },
-  { id: 'images', label: '🖼 Images', title: 'Images' },
-  { id: 'more', label: '⋯ More', title: 'Colour, tone & language' },
+  { id: 'style', label: 'Style', title: 'Style' },
+  { id: 'business', label: 'Business info', title: 'Business info' },
+  { id: 'sections', label: 'Sections', title: 'Sections' },
+  { id: 'images', label: 'Images', title: 'Images' },
+  { id: 'more', label: 'More', title: 'Colour, tone & language' },
 ];
 
 const ALL_BUSINESS_KEYS = BUSINESS_FIELDS.map((f) => f.key);
 
 export function ResultChips({ open, onOpen }) {
   return (
-    <div className="flex flex-wrap gap-2" aria-label="Change the site">
+    <div className="flex flex-wrap items-center gap-2" aria-label="Change the site">
+      <span className="label mr-1">change</span>
       {CHIPS.map((c) => (
         <button
           key={c.id}
           type="button"
           aria-pressed={open === c.id}
           onClick={() => onOpen(open === c.id ? null : c.id)}
-          className={`border px-2.5 py-1 font-mono text-xs transition-colors ${
-            open === c.id ? 'border-accent text-accent' : 'border-border text-muted hover:text-text hover:border-muted'
+          className={`border px-2.5 py-1 font-mono text-[11px] uppercase tracking-wider transition-colors ${
+            open === c.id ? 'bg-accent border-accent text-black' : 'border-border text-muted hover:text-accent hover:border-accent'
           }`}
           style={{ borderRadius: 2 }}
         >

@@ -88,7 +88,7 @@ export default function ImagesField({
           {pending.map((u) => (
             <li key={u.tempId} className="w-28 font-mono text-[11px]">
               <div className="w-28 h-[4.5rem] border border-border bg-bg flex items-center justify-center text-muted" role="status">
-                uploading…
+                <span className="label">uploading…</span>
               </div>
               <div className="mt-1 text-muted truncate" title={u.name}>{u.name}</div>
             </li>

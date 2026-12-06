@@ -12,7 +12,7 @@ import {
 // reading: extract-brief is still running (fields may still fill in).
 // upfront: extra business keys (phone/address/hours) found in the text or the lead,
 // shown with name/type/location instead of under More options.
-// folded: start with the business info as one line ("Name · Type · Place ✎"), for leads.
+// folded: start with the business info as one line ("Name · Type · Place  EDIT"), for leads.
 // images: the "Your images" field (an ImagesField), rendered after the style row.
 // onApplyAsEdit: set when a site is on screen and this card was opened for a "new site";
 // offers to send the text as an edit of the current site instead.
@@ -36,7 +36,7 @@ export default function BriefCard({
           <div className="flex items-center justify-between mb-2">
             <span className="label">business</span>
             {reading && (
-              <span className="text-[11px] text-muted" role="status">reading your message…</span>
+              <span className="label" role="status">reading your message…</span>
             )}
           </div>
           {businessFolded ? (
@@ -47,7 +47,7 @@ export default function BriefCard({
               onClick={() => setBusinessFolded(false)}
             >
               <span className="truncate">{businessLine || 'No business info'}</span>
-              <span className="text-muted shrink-0" aria-hidden="true">✎</span>
+              <span className="label shrink-0">edit</span>
             </button>
           ) : (
             <div className={reading ? 'opacity-60 transition-opacity' : 'transition-opacity'}>
@@ -70,7 +70,7 @@ export default function BriefCard({
             aria-expanded={more}
             onClick={() => setMore((m) => !m)}
           >
-            More options {more ? '▾' : '▸'}
+            <span className="text-[10px] mr-1.5" aria-hidden="true">{more ? '▼' : '▶'}</span>More options
           </button>
           {more && (
             <div className="mt-3 space-y-4">
@@ -90,10 +90,11 @@ export default function BriefCard({
           {onApplyAsEdit && (
             <button
               type="button"
-              className="font-mono text-xs text-muted hover:text-accent underline underline-offset-2"
+              className="btn text-xs px-3 py-1.5 whitespace-nowrap"
+              title="Not a new site? Send the message as an edit of the current site instead"
               onClick={onApplyAsEdit}
             >
-              Not a new site? Apply it as an edit instead · ~{formatCredits(editEstimate)} credits
+              Apply as edit · ~{formatCredits(editEstimate)} credits
             </button>
           )}
           <button type="button" className="btn-primary whitespace-nowrap" onClick={onBuild}>
