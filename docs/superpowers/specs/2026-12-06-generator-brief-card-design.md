@@ -1,7 +1,7 @@
 # SiteForge — Generator Brief Card Design
 
 **Date:** 2026-12-06  
-**Status:** Draft — awaiting review  
+**Status:** Implemented (merged in PR #13–#15)  
 **Replaces:** the Options panel UI in Part 2 of `2026-12-05-generator-chat-upgrade-design.md`. That spec's request shape, shared presets, persistence and credit rules still apply.  
 **Goal:** Ask for business info and style once, inside the chat thread, after the user has said what they want. Today the side panel and the message box both ask for the same information, and every option is visible at once.
 
