@@ -234,14 +234,19 @@ export default function Chat() {
       }, {
         // Only the first event carries `mode`; keep it for the later ones.
         // The server's pct is ignored: the bar shows perceived progress (GenerationProgress).
-        onEvent: (ev) => setProgress((prev) => ({ mode: ev.mode ?? prev?.mode, step: ev.step })),
+        // A `retry` step restarts the build list from `concept` and bumps `attempt`,
+        // which remounts GenerationProgress so its bar starts over.
+        onEvent: (ev) => setProgress((prev) => {
+          const mode = ev.mode ?? prev?.mode;
+          const attempt = prev?.attempt ?? 0;
+          if (ev.step === 'retry') return { mode, step: 'concept', attempt: attempt + 1 };
+          return { mode, step: ev.step, attempt };
+        }),
       });
 
-      // Let the build bar rush to 100 % before the site replaces it.
-      if (!data.edited) {
-        setProgress((prev) => (prev ? { ...prev, done: true } : prev));
-        await new Promise((r) => setTimeout(r, 900));
-      }
+      // Let the bar rush to 100 % before the site replaces it.
+      setProgress((prev) => (prev ? { ...prev, done: true } : prev));
+      await new Promise((r) => setTimeout(r, 900));
 
       const newSessionId = data.sessionId;
       const site = data.site;
@@ -426,8 +431,16 @@ export default function Chat() {
               {messages.map((m, i) => (
                 <Message key={i} role={m.role} content={m.content} />
               ))}
-              {busy && (progress?.mode === 'build'
-                ? <GenerationProgress step={progress.step} done={Boolean(progress.done)} />
+              {busy && (progress?.mode === 'build' || progress?.mode === 'edit'
+                ? (
+                  <GenerationProgress
+                    key={progress.attempt}
+                    mode={progress.mode}
+                    step={progress.step}
+                    retrying={progress.attempt > 0}
+                    done={Boolean(progress.done)}
+                  />
+                )
                 : <TypingIndicator />)}
               {limitHit && (
                 <div className="card border-accent p-4 font-mono text-sm">
@@ -614,24 +627,32 @@ function Message({ role, content }) {
   );
 }
 
-// Step ids come from generate-site; the wording lives here.
-const BUILD_STEPS = [
-  { id: 'brief', label: 'Reading the brief' },
-  { id: 'concept', label: 'Sketching the concept' },
-  { id: 'styles', label: 'Choosing colors & typography' },
-  { id: 'nav', label: 'Building the navigation' },
-  { id: 'layout', label: 'Starting on the layout' },
-  { id: 'copy', label: 'Writing the copy' },
-  { id: 'footer', label: 'Adding the footer' },
-  { id: 'final', label: 'Doing the final touches' },
-];
+// Step ids come from generate-site; the wording lives here. `rushTo` marks the steps
+// near the end: the bar then hurries to at least that percentage.
+const STEPS_BY_MODE = {
+  build: [
+    { id: 'brief', label: 'Reading the brief' },
+    { id: 'concept', label: 'Sketching the concept' },
+    { id: 'styles', label: 'Choosing colors & typography' },
+    { id: 'nav', label: 'Building the navigation' },
+    { id: 'layout', label: 'Starting on the layout' },
+    { id: 'copy', label: 'Writing the copy' },
+    { id: 'footer', label: 'Adding the footer', rushTo: 88 },
+    { id: 'final', label: 'Doing the final touches', rushTo: 96 },
+  ],
+  edit: [
+    { id: 'edit_read', label: 'Reading your request' },
+    { id: 'edit_apply', label: 'Applying changes' },
+    { id: 'edit_check', label: 'Checking the result', rushTo: 96 },
+  ],
+};
 
 // Perceived progress, not real progress: the bar runs fast at first, slows down through
 // the long middle, then rushes to the end once the build nears completion. It only reads
 // the real step to know when the end is close.
 //   0–8 s:  0 → 35 % (ease-out, feels instant)
 //   after:  creeps towards 87 % and never stops moving (exponential approach)
-//   footer: at least 88 %; final touches: rushes to 96 %; done: rushes to 100 %
+//   steps with rushTo (footer 88 %, final touches 96 %, edit check 96 %); done: 100 %
 function perceivedBase(seconds) {
   if (seconds < 8) {
     const t = seconds / 8;
@@ -640,7 +661,7 @@ function perceivedBase(seconds) {
   return 35 + 52 * (1 - Math.exp(-(seconds - 8) / 45));
 }
 
-function usePerceivedProgress(step, done) {
+function usePerceivedProgress(rushTo, done) {
   const startRef = useRef(performance.now());
   const [pct, setPct] = useState(0);
   useEffect(() => {
@@ -649,23 +670,27 @@ function usePerceivedProgress(step, done) {
       let target = base;
       let rush = false;
       if (done) { target = 100; rush = true; }
-      else if (step === 'final') { target = Math.max(base, 96); rush = true; }
-      else if (step === 'footer') { target = Math.max(base, 88); rush = true; }
+      else if (rushTo) { target = Math.max(base, rushTo); rush = true; }
       // Rushing closes 25 % of the gap per tick (~1 s to arrive); otherwise follow the curve.
       setPct((prev) => (target <= prev ? prev : rush ? prev + (target - prev) * 0.25 : target));
     }, 100);
     return () => clearInterval(id);
-  }, [step, done]);
+  }, [rushTo, done]);
   return pct;
 }
 
-function GenerationProgress({ step, done }) {
-  const current = done ? BUILD_STEPS.length : Math.max(0, BUILD_STEPS.findIndex((s) => s.id === step));
-  const pct = usePerceivedProgress(step, done);
+function GenerationProgress({ mode, step, retrying, done }) {
+  const steps = STEPS_BY_MODE[mode] ?? STEPS_BY_MODE.build;
+  const stepIdx = Math.max(0, steps.findIndex((s) => s.id === step));
+  const current = done ? steps.length : stepIdx;
+  const pct = usePerceivedProgress(steps[stepIdx]?.rushTo, done);
   return (
     <div className="card p-4 font-mono text-xs w-full max-w-sm" role="status" aria-live="polite">
+      {retrying && (
+        <p className="mb-2 text-accent">Fixing a hiccup — rebuilding</p>
+      )}
       <ul className="space-y-1.5">
-        {BUILD_STEPS.map((s, i) => {
+        {steps.map((s, i) => {
           const state = i < current ? 'done' : i === current ? 'current' : 'todo';
           return (
             <li

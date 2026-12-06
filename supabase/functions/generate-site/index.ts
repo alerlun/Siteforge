@@ -653,11 +653,17 @@ Deno.serve(async (req) => {
 
         if (isEditMode) {
           // ── EDIT MODE: refine the existing site from a chat instruction ────
+          let applyingSent = false;
           const { text: editRaw, usage: editUsage } = await callClaude(apiKey, [
             { role: 'system', content: editSystemPrompt(lang) },
             { role: 'user', content: `CURRENT HTML:\n${currentHtml}\n\nCHANGE REQUEST:\n${prompt}` },
-          ], 0.2, EDIT_MAX_OUTPUT_TOKENS);
+          ], 0.2, EDIT_MAX_OUTPUT_TOKENS, undefined, MODEL, () => {
+            if (applyingSent) return;
+            applyingSent = true;
+            void sse({ type: 'progress', step: 'edit_apply', pct: 30 });
+          });
           addUsage(totalUsage, editUsage);
+          void sse({ type: 'progress', step: 'edit_check', pct: 90 });
           if (editUsage.output_tokens >= EDIT_MAX_OUTPUT_TOKENS) {
             throw editFailed('The change was too large to apply in one step. Try splitting it into smaller requests.');
           }
@@ -691,7 +697,10 @@ Deno.serve(async (req) => {
               { role: 'assistant', content: html },
               { role: 'user', content: 'That output was incomplete or broken. Rebuild the website as one complete, valid HTML document, starting with <!DOCTYPE html> and ending with </html>. Raw HTML only — no markdown, no code fences.' },
             ];
-            const { text: retryRaw, usage: retryUsage } = await callClaude(apiKey, retryMessages, 1.0, 12000, sysBlocks);
+            // The client shows "rebuilding" and restarts its step list from `concept`.
+            void sse({ type: 'progress', step: 'retry', pct: 2 });
+            const reportRetryProgress = buildProgressReporter((ev) => { void sse(ev); });
+            const { text: retryRaw, usage: retryUsage } = await callClaude(apiKey, retryMessages, 1.0, 12000, sysBlocks, MODEL, reportRetryProgress);
             addUsage(totalUsage, retryUsage);
             const retryHtml = extractHtml(retryRaw);
             if (retryHtml && /<!DOCTYPE\s+html/i.test(retryHtml) && retryHtml.length > 4000) html = retryHtml;
