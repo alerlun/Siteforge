@@ -38,7 +38,7 @@ export function StyleRow({ options, onChange }) {
   const styleId = options.styleId ?? null;
   return (
     <div
-      className="flex gap-2 overflow-x-auto pb-2 -mx-1 px-1 snap-x"
+      className="flex flex-nowrap gap-2 overflow-x-auto p-0.5 pb-2 w-full min-w-0"
       role="radiogroup"
       aria-label="Style"
     >
@@ -160,8 +160,8 @@ function StyleCard({ name, swatches, selected, onSelect }) {
       role="radio"
       aria-checked={selected}
       onClick={onSelect}
-      className={`card shrink-0 w-28 snap-start p-2 text-left font-mono text-[11px] leading-tight transition-colors ${
-        selected ? 'border-accent text-accent' : 'text-text hover:border-accent'
+      className={`card shrink-0 w-28 p-2 text-left font-mono text-[11px] leading-tight transition-colors ${
+        selected ? 'ring-1 ring-accent text-accent' : 'text-text hover:ring-1 hover:ring-accent/50'
       }`}
     >
       <span className="flex gap-1 mb-1.5" aria-hidden="true">

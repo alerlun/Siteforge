@@ -19,6 +19,13 @@ import { extractBrief } from '../lib/extractBrief.js';
 const HISTORY_LIMIT = 40;
 const HISTORY_MAX_CHARS = 4000;
 
+// Desktop layout: the chat and preview columns never get narrower than this. Dragging the
+// divider past the preview's minimum (by COLLAPSE_OVERSHOOT) folds the preview to the side.
+const CHAT_MIN_W = 320;
+const PREVIEW_MIN_W = 480;
+const DIVIDER_W = 4;
+const COLLAPSE_OVERSHOOT = 80;
+
 // Messages typed while a BriefCard is open are `pending`: shown, but not sent as history
 // (they go into the build's prompt) and not yet saved.
 function historyFor(messages) {
@@ -82,6 +89,10 @@ export default function Chat() {
   const [referralNudge, setReferralNudge] = useState(false);
   const [sidebarW, setSidebarW] = useState(224);
   const [genW, setGenW] = useState(620);
+  const [previewCollapsed, setPreviewCollapsed] = useState(false);
+  const rowRef = useRef(null);
+  const chatColRef = useRef(null);
+  const dragWRef = useRef(0);
   const [fullscreen, setFullscreen] = useState(false);
   const fullscreenRef = useRef(null);
   const threadRef = useRef(null);
@@ -446,6 +457,43 @@ export default function Chat() {
   const rebuildEstimate = estimateCredits('generation', historyFor(messages).reduce((n, m) => n + m.content.length, 0));
   const applyEstimate = estimateCredits('edit', html.length);
 
+  // Divider drag: the chat column follows the pointer up to the preview's minimum width;
+  // dragging on past that folds the preview into the strip at the side.
+  function startChatResize() {
+    dragWRef.current = chatColRef.current?.getBoundingClientRect().width ?? genW;
+  }
+  function dragChatResize(dx) {
+    dragWRef.current += dx;
+    const rowW = rowRef.current?.clientWidth ?? window.innerWidth;
+    const max = rowW - PREVIEW_MIN_W - DIVIDER_W;
+    if (dragWRef.current > max + COLLAPSE_OVERSHOOT) {
+      setPreviewCollapsed(true);
+      return;
+    }
+    setGenW(clamp(dragWRef.current, CHAT_MIN_W, Math.max(CHAT_MIN_W, max)));
+  }
+  function openPreview() {
+    const rowW = rowRef.current?.clientWidth ?? window.innerWidth;
+    // No room for both columns: show the site in the fullscreen overlay instead.
+    if (rowW < CHAT_MIN_W + PREVIEW_MIN_W + DIVIDER_W) {
+      openFullscreen();
+      return;
+    }
+    setGenW((w) => clamp(w, CHAT_MIN_W, Math.max(CHAT_MIN_W, rowW - PREVIEW_MIN_W - DIVIDER_W)));
+    setPreviewCollapsed(false);
+  }
+
+  // Too narrow for both columns (small window, wide sessions sidebar): fold the preview.
+  useEffect(() => {
+    const el = rowRef.current;
+    if (!el || isMobile || typeof ResizeObserver === 'undefined') return undefined;
+    const ro = new ResizeObserver(([entry]) => {
+      if (entry.contentRect.width < CHAT_MIN_W + PREVIEW_MIN_W + DIVIDER_W) setPreviewCollapsed(true);
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [isMobile]);
+
   // Fullscreen shows the same sandboxed iframe in an overlay. It must not open the blob
   // URL in a new tab: a top-level blob: document runs in the app's origin without a
   // sandbox, so generated HTML could read the Supabase session from localStorage.
@@ -535,7 +583,7 @@ export default function Chat() {
           </div>
         </header>
 
-        <div className="flex-1 min-h-0 flex">
+        <div ref={rowRef} className="flex-1 min-h-0 flex">
           {/* ── Mobile: chat list (the desktop sidebar is hidden on mobile) ── */}
           {isMobile && mobileTab === 'chats' && (
             <SessionsPanel
@@ -550,10 +598,13 @@ export default function Chat() {
           )}
           {/* ── Chat panel ── */}
           <section
-            className={`flex flex-col min-h-0 ${isMobile ? 'flex-1' : 'shrink-0'} ${
+            ref={chatColRef}
+            className={`flex flex-col min-h-0 min-w-0 ${isMobile ? 'flex-1' : ''} ${
               isMobile && mobileTab !== 'chat' ? 'hidden' : ''
             }`}
-            style={isMobile ? {} : { width: genW }}
+            style={isMobile ? {} : previewCollapsed
+              ? { flex: '1 1 0%', minWidth: CHAT_MIN_W }
+              : { flex: `0 1 ${genW}px`, minWidth: CHAT_MIN_W }}
           >
             <div ref={threadRef} className="flex-1 overflow-y-auto px-4 py-4 space-y-4">
               {messages.length === 0 && !busy && !brief && <EmptyState />}
@@ -666,23 +717,43 @@ export default function Chat() {
             </form>
           </section>
 
-          {!isMobile && (
-            <Divider
-              onDrag={(dx) =>
-                setGenW((w) => clamp(w + dx, 320, window.innerWidth - 480))
-              }
-            />
+          {!isMobile && !previewCollapsed && (
+            <Divider onStart={startChatResize} onDrag={dragChatResize} />
+          )}
+
+          {/* ── Preview folded to the side (desktop) ── */}
+          {!isMobile && previewCollapsed && (
+            <button
+              type="button"
+              onClick={openPreview}
+              title="Show preview"
+              className="shrink-0 w-10 border-l border-border flex flex-col items-center gap-3 py-4 font-mono text-xs uppercase tracking-widest text-muted hover:text-accent hover:bg-surface"
+            >
+              <span aria-hidden="true">◂</span>
+              <span style={{ writingMode: 'vertical-rl' }}>Preview</span>
+              {html && <span className="w-1.5 h-1.5 bg-accent" aria-label="site ready" />}
+            </button>
           )}
 
           {/* ── Preview panel ── */}
           <section
-            className={`flex flex-col min-h-0 flex-1 min-w-0 ${
+            className={`flex flex-col min-h-0 flex-1 ${
               isMobile && mobileTab !== 'preview' ? 'hidden' : ''
-            }`}
+            } ${!isMobile && previewCollapsed ? 'hidden' : ''}`}
+            style={isMobile ? {} : { minWidth: PREVIEW_MIN_W }}
           >
             <div className="px-4 py-2 min-h-[3rem] border-b border-border flex items-center justify-between shrink-0 flex-wrap gap-y-1">
               <div className="font-mono uppercase tracking-widest text-xs text-muted">preview</div>
               <div className="flex items-center gap-1 flex-wrap justify-end">
+                {!isMobile && (
+                  <button
+                    className="btn text-xs px-2 py-1"
+                    title="Fold the preview to the side"
+                    onClick={() => setPreviewCollapsed(true)}
+                  >
+                    Hide ▸
+                  </button>
+                )}
                 <button
                   className="btn text-xs px-2 py-1"
                   disabled={!latestSite}
@@ -763,7 +834,7 @@ function clamp(v, lo, hi) {
   return Math.min(Math.max(v, lo), hi);
 }
 
-function Divider({ onDrag }) {
+function Divider({ onDrag, onStart }) {
   const [active, setActive] = useState(false);
   useEffect(() => {
     if (!active) return undefined;
@@ -779,7 +850,7 @@ function Divider({ onDrag }) {
   return (
     <>
       <div
-        onPointerDown={() => setActive(true)}
+        onPointerDown={() => { onStart?.(); setActive(true); }}
         className={`w-1 shrink-0 cursor-col-resize ${
           active ? 'bg-accent' : 'bg-border hover:bg-accent'
         }`}

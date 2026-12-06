@@ -18,8 +18,10 @@ export default function BriefCard({ options, onChange, reading, upfront = [], es
   const moreKeys = EXTRA_BUSINESS_KEYS.filter((k) => !upfront.includes(k));
 
   return (
-    <div className="card border-accent p-4 font-mono text-sm w-full" role="group" aria-label="Website brief">
-      <fieldset disabled={disabled} className="space-y-4">
+    <div className="card border-accent p-4 font-mono text-sm w-full min-w-0 max-w-full" role="group" aria-label="Website brief">
+      {/* min-w-0: a fieldset defaults to min-width: min-content, which would stretch the card
+          to the full width of the style row instead of letting the row scroll. */}
+      <fieldset disabled={disabled} className="space-y-4 min-w-0 m-0 p-0 border-0">
         <div>
           <div className="flex items-center justify-between mb-2">
             <span className="label">business</span>
@@ -32,7 +34,7 @@ export default function BriefCard({ options, onChange, reading, upfront = [], es
           </div>
         </div>
 
-        <div>
+        <div className="min-w-0">
           <div className="label mb-2">style</div>
           <StyleRow options={options} onChange={onChange} />
         </div>
