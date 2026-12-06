@@ -6,6 +6,7 @@ import { readBoundedJson, errorResponse, fromHttpError, clientIp } from '../_sha
 import { generateSiteSchema } from '../_shared/validation.ts';
 import { enforce } from '../_shared/ratelimit.ts';
 import { checkReferralActivation } from '../_shared/referral.ts';
+import { STYLE_PRESETS } from '../_shared/style-presets.ts';
 
 const MAX_BODY_BYTES = 640 * 1024; // currentHtml can be large in edit mode
 
@@ -131,116 +132,8 @@ function detectLanguage(location: string, businessName: string, prompt: string):
 // STYLE PRESETS — injected randomly so every generation has a distinct aesthetic
 // ─────────────────────────────────────────────────────────────────────────────
 
-const STYLE_PRESETS = [
-  {
-    name: 'Dark Luxury',
-    palette: 'Near-black bg (#111), off-white text (#f5f5f0), warm gold accent (#c9a84c).',
-    typography: 'Cormorant Garamond display + DM Sans body. Hero: clamp(3rem,6vw,5rem) weight 300.',
-    layout: 'Full-bleed dark hero, editorial centered type, generous section padding, thin horizontal rules.',
-  },
-  {
-    name: 'Light Editorial',
-    palette: 'Warm cream bg (#fafaf7), near-black text (#1a1a1a), one muted accent (sage #7a9e7e or dusty rose #c4857a).',
-    typography: 'Playfair Display + Inter. Section labels in small-caps with letter-spacing.',
-    layout: 'Magazine asymmetric grid. Pull-quote testimonials. Services in refined grid. Strong negative space.',
-  },
-  {
-    name: 'Scandinavian Minimal',
-    palette: 'White or light gray bg (#f8f8f8), charcoal text (#2d2d2d), single nature accent (forest #3d6b52 or slate #5c7a8a).',
-    typography: 'DM Serif Display + Outfit. Restrained scale, whitespace does the work.',
-    layout: 'Symmetric grid, thin 1px borders, minimal decoration, services as clean list.',
-  },
-  {
-    name: 'Bold Type-Driven',
-    palette: 'White bg + one vivid accent (electric blue #2563eb, deep red #c0392b, or emerald #065f46). High contrast only.',
-    typography: 'Fraunces or Syne weight 900 + Inter. Hero headline: clamp(4rem,9vw,8rem).',
-    layout: 'Type IS the design. Color-block section dividers. Oversized stat numbers. Large full-width CTA.',
-  },
-  {
-    name: 'Warm Artisanal',
-    palette: 'Warm linen bg (#f2ece3), espresso text (#2c1a10), earth accents (terracotta #c4724a or olive #6b7c3d).',
-    typography: 'Lora italic display + Karla body. Warm, crafted, personal.',
-    layout: 'Story-driven hero, rounded cards (8px), soft shadows, organic feel.',
-  },
-  {
-    name: 'Contemporary Studio',
-    palette: 'Warm gray bg (#e8e5e0), dark slate text (#1c2333), bold accent (cobalt #1e40af or plum #5b21b6).',
-    typography: 'Space Grotesk headlines + Inter body. Geometric, confident.',
-    layout: 'Architectural grid, color-blocked service cards, stats row with large numerals.',
-  },
-  {
-    name: 'Deep Navy Prestige',
-    palette: 'Rich navy bg (#0a1628), white text, silver/teal accent (#64b5a8).',
-    typography: 'Libre Baskerville display + Lato body. All-caps subheadings with letter-spacing.',
-    layout: 'Authority-first hero, trust/stats row, named testimonials, clear contact section.',
-  },
-  {
-    name: 'Fresh Modern',
-    palette: 'White bg (#ffffff), near-black text (#111827), one vivid accent chosen for this specific business.',
-    typography: 'Sora or Nunito + Inter. Friendly, approachable, energetic.',
-    layout: 'Hero with gradient accent band, icon-free feature blocks (bold numbers/labels), mobile-first flow.',
-  },
-  {
-    name: 'Brutalist Editorial',
-    palette: 'Pure white bg (#ffffff), jet black text (#000000), single high-contrast accent (red #e63329 or yellow #f5c400).',
-    typography: 'Anton or Bebas Neue for headlines (weight 900, all-caps) + Barlow body. Extreme type scale contrast.',
-    layout: 'Oversized asymmetric hero with raw grid lines, bold ruled dividers, services as stark numbered list, maximum whitespace.',
-  },
-  {
-    name: 'Soft Luxury Rose',
-    palette: 'Blush bg (#fdf6f0), deep espresso text (#1f1008), rose-gold accent (#c9846a). Warm and feminine but premium.',
-    typography: 'Cormorant Garamond italic display + Lato body. Thin weights, generous tracking.',
-    layout: 'Full-bleed soft hero, circular or organic shapes for imagery placeholders, testimonials in soft-bordered cards, CTA in rose-gold.',
-  },
-  {
-    name: 'Midnight Indigo',
-    palette: 'Deep indigo bg (#0d0d2b), lavender-white text (#ede9f6), vivid violet accent (#7c3aed). Bold and nocturnal.',
-    typography: 'Syne weight 800 display + Inter body. Gradient text on key headline words.',
-    layout: 'Dark hero with subtle radial gradient glow, services in bordered indigo cards, stats section with large glowing numerals.',
-  },
-  {
-    name: 'Coastal Premium',
-    palette: 'Soft ocean blue bg (#eef5f9), near-black text (#0f1f2e), deep teal accent (#0a7ea4). Clean, trustworthy, premium.',
-    typography: 'Libre Baskerville display + Source Sans 3 body. Confident but approachable.',
-    layout: 'Airy full-width hero, trust row with key stats, services in teal-accented grid cards, testimonials in clean quote blocks.',
-  },
-  {
-    name: 'Industrial Loft',
-    palette: 'Warm concrete bg (#e8e4de), dark charcoal text (#1a1714), burnt orange accent (#c0542a). Raw, authentic, bold.',
-    typography: 'Space Grotesk weight 700 + IBM Plex Mono for labels. Industrial feel with tight letter-spacing.',
-    layout: 'Textured hero with thick ruled borders, services as bold grid with left-rule accent bars, footer as dense info block.',
-  },
-  {
-    name: 'Japanese Minimalist',
-    palette: 'Off-white washi bg (#f7f4ef), deep ink text (#1a1a1a), single muted accent (rust #b85c38 or ink blue #2a3d5c).',
-    typography: 'Noto Serif Display + Noto Sans. Generous line-height. Restrained weight.',
-    layout: 'Centered, meditative layout. Hero is text-only, no visual clutter. Wide breathing margins. Services as vertical list with thin rules. No decorative elements.',
-  },
-  {
-    name: 'Forest & Craft',
-    palette: 'Deep forest bg (#1a2e1a), warm cream text (#f2ead8), moss green accent (#4a7c59). Earthy, premium, outdoor.',
-    typography: 'Playfair Display italic + Karla. Crafted warmth.',
-    layout: 'Dark nature-tone hero with cream headline, services as cream-on-dark bordered cards, pull-quote testimonial, warm CTA band.',
-  },
-  {
-    name: 'Swiss Corporate',
-    palette: 'Light gray bg (#f4f4f4), deep gray text (#1c1c1c), single corporate accent (blue #1a56db or red #c81e1e).',
-    typography: 'DM Sans or Inter weight 600 + 400. Precise grid, no decorative type. All labels in uppercase.',
-    layout: 'Structured Swiss-grid hero, info in tight horizontal bands, services as clean bordered table layout, maximum legibility.',
-  },
-  {
-    name: 'Cinema Noir',
-    palette: 'Near-black bg (#0c0c0c), silver-white text (#d4d4d4), warm amber accent (#e8a030). Cinematic and authoritative.',
-    typography: 'Libre Baskerville + DM Mono for labels. Italic accent on hero subheadline.',
-    layout: 'Full-bleed dark hero, horizontal silver rule dividers, services as sparse list, testimonial in centered italic block, amber CTA stands alone.',
-  },
-  {
-    name: 'Pastel Tech',
-    palette: 'Very light lavender bg (#f5f3ff), dark slate text (#1e1b4b), medium purple accent (#6d28d9). Modern SaaS aesthetic.',
-    typography: 'Plus Jakarta Sans weight 700 + 400. Rounded feel, energetic without being aggressive.',
-    layout: 'Gradient hero band (lavender to white), features in three-column icon-free cards with purple top-border, clean FAQ strip, bold CTA.',
-  },
-] as const;
+// The list lives in _shared/style-presets.json (imported via _shared/style-presets.ts),
+// shared with the frontend's style picker.
 
 // ─────────────────────────────────────────────────────────────────────────────
 // HTML BUILD — open prompt; the model designs freely, like a direct Claude chat
