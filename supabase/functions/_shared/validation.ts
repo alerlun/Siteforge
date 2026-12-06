@@ -55,6 +55,40 @@ export const generateSiteSchema = z.object({
 });
 export type GenerateSiteInput = z.infer<typeof generateSiteSchema>;
 
+// extract-brief: one chat message to read; hasSite = a site is already on screen.
+export const extractBriefSchema = z.object({
+  prompt: z.string().trim().min(1).max(4000),
+  hasSite: z.boolean().optional().default(false),
+});
+export type ExtractBriefInput = z.infer<typeof extractBriefSchema>;
+
+// What Haiku is allowed to return. Never fails: a missing, empty or wrong value becomes
+// null (or intent 'new'), and an over-long string is cut, so one bad field keeps the rest.
+const briefField = (max: number) =>
+  z.preprocess(
+    (v) => (typeof v === 'string' && v.trim() ? v.trim().slice(0, max) : null),
+    z.string().nullable(),
+  );
+export const briefAnswerSchema = z.object({
+  intent: z.enum(['new', 'edit']).catch('new'),
+  business: z.preprocess(
+    (v) => (v && typeof v === 'object' ? v : {}),
+    z.object({
+      name: briefField(120),
+      type: briefField(80),
+      location: briefField(120),
+      phone: briefField(40),
+      address: briefField(200),
+      hours: briefField(300),
+    }),
+  ),
+  language: z.preprocess(
+    (v) => (typeof v === 'string' && (LANGUAGE_CODES as string[]).includes(v) ? v : null),
+    z.string().nullable(),
+  ),
+});
+export type BriefAnswer = z.infer<typeof briefAnswerSchema>;
+
 export const scrapeLeadsSchema = z.object({
   businessType: z.string().trim().min(1).max(80),
   city: z.string().trim().min(1).max(80),

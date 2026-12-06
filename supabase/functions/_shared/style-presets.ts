@@ -11,4 +11,4 @@ export interface StylePreset {
   swatches: [string, string, string];
 }
 
-export const STYLE_PRESETS = presets as readonly StylePreset[];
+export const STYLE_PRESETS = presets as unknown as readonly StylePreset[];
