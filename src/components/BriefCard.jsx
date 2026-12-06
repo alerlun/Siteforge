@@ -18,7 +18,7 @@ import {
 // offers to send the text as an edit of the current site instead.
 export default function BriefCard({
   options, onChange, reading, upfront = [], estimate, onBuild, disabled, folded = false,
-  onApplyAsEdit, editEstimate, images,
+  onApplyAsEdit, editEstimate, images, inspiration,
 }) {
   const [more, setMore] = useState(false);
   const [businessFolded, setBusinessFolded] = useState(folded);
@@ -74,6 +74,7 @@ export default function BriefCard({
           </button>
           {more && (
             <div className="mt-3 space-y-4">
+              {inspiration}
               {moreKeys.length > 0 && (
                 <BusinessFields options={options} onChange={onChange} keys={moreKeys} />
               )}

@@ -11,7 +11,7 @@ export const CHIPS = [
   { id: 'style', label: '🎨 Style', title: 'Style' },
   { id: 'business', label: '✏️ Business info', title: 'Business info' },
   { id: 'sections', label: '➕ Section', title: 'Sections' },
-  { id: 'images', label: '🖼 Images', title: 'Your images' },
+  { id: 'images', label: '🖼 Images', title: 'Images' },
   { id: 'more', label: '⋯ More', title: 'Colour, tone & language' },
 ];
 

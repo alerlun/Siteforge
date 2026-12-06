@@ -15,6 +15,7 @@ import {
 } from '../lib/briefOptions.js';
 import { extractBrief } from '../lib/extractBrief.js';
 import ImagesField from '../components/ImagesField.jsx';
+import { ACCEPT_ATTR } from '../lib/siteAssets.js';
 import {
   deleteAsset, linkAssetsToSession, listAssets, rejectReason, updateAsset, uploadAsset,
 } from '../lib/siteAssets.js';
@@ -698,6 +699,30 @@ export default function Chat() {
       disabled={busy}
     />
   );
+  const inspirationField = (
+    <ImagesField
+      kind="reference"
+      title="inspiration"
+      hint="Screenshots or sites you like: used for layout and mood only, never shown on the site"
+      assets={assets}
+      uploads={uploads}
+      onAdd={addImages}
+      onUpdate={changeImage}
+      onRemove={removeImage}
+      disabled={busy}
+    />
+  );
+  // 📎 and Ctrl+V add inspiration (switchable on the thumbnail).
+  const attachInputRef = useRef(null);
+  function onPasteImages(e) {
+    const files = [...(e.clipboardData?.files ?? [])].filter((f) => f.type.startsWith('image/'));
+    if (!files.length) return;
+    e.preventDefault();
+    addImages(files, 'reference');
+  }
+  // Images are shown in the brief card or the Images chip card; otherwise a small strip
+  // above the input says what is attached.
+  const showAttachStrip = (assets.length > 0 || uploads.length > 0) && !brief && chipCard !== 'images';
 
   // Fullscreen shows the same sandboxed iframe in an overlay. It must not open the blob
   // URL in a new tab: a top-level blob: document runs in the app's origin without a
@@ -832,6 +857,7 @@ export default function Chat() {
                   estimate={rebuildEstimate}
                   onBuild={buildFromBrief}
                   images={ownImagesField}
+                  inspiration={inspirationField}
                   onApplyAsEdit={brief.fresh && html ? applyBriefAsEdit : undefined}
                   editEstimate={applyEstimate}
                   disabled={busy}
@@ -862,7 +888,7 @@ export default function Chat() {
                       onClose={() => openChip(null)}
                       applyEstimate={applyEstimate}
                       rebuildEstimate={rebuildEstimate}
-                      images={ownImagesField}
+                      images={<>{ownImagesField}{inspirationField}</>}
                       disabled={busy}
                     />
                   )}
@@ -900,6 +926,26 @@ export default function Chat() {
                 </div>
               )}
             </div>
+            {showAttachStrip && (
+              <div className="border-t border-border px-3 pt-2 flex items-center gap-2 font-mono text-[11px] text-muted overflow-x-auto">
+                <span className="shrink-0">attached:</span>
+                {assets.map((a) => (
+                  <img
+                    key={a.id}
+                    src={a.url}
+                    alt={a.kind === 'reference' ? 'inspiration' : (a.role ?? 'image')}
+                    title={a.kind === 'reference' ? 'Inspiration' : a.role ?? ''}
+                    className={`w-8 h-8 object-cover border shrink-0 ${a.kind === 'reference' ? 'border-dashed border-muted' : 'border-border'}`}
+                  />
+                ))}
+                {uploads.length > 0 && <span className="shrink-0">uploading {uploads.length}…</span>}
+                {html && (
+                  <button type="button" className="shrink-0 hover:text-accent underline underline-offset-2" onClick={() => openChip('images')}>
+                    manage
+                  </button>
+                )}
+              </div>
+            )}
             <form onSubmit={onSubmit} className="border-t border-border p-3 flex gap-2">
               <textarea
                 className="input font-mono resize-none flex-1"
@@ -916,9 +962,28 @@ export default function Chat() {
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) onSubmit(e);
                 }}
+                onPaste={onPasteImages}
                 disabled={busy || classifying}
               />
               <div className="flex flex-col gap-2 self-end">
+                <button
+                  type="button"
+                  className="btn text-xs px-2 py-1"
+                  title="Attach inspiration images (or paste with Ctrl+V)"
+                  aria-label="Attach images"
+                  disabled={busy}
+                  onClick={() => attachInputRef.current?.click()}
+                >
+                  📎
+                </button>
+                <input
+                  ref={attachInputRef}
+                  type="file"
+                  accept={ACCEPT_ATTR}
+                  multiple
+                  className="hidden"
+                  onChange={(e) => { addImages([...e.target.files], 'reference'); e.target.value = ''; }}
+                />
                 <button className="btn-primary whitespace-nowrap" disabled={busy || classifying || !input.trim()}>
                   {busy ? '…' : 'Send'}
                 </button>

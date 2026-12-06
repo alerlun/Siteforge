@@ -682,6 +682,11 @@ Deno.serve(async (req) => {
 
         // {{IMG:key}} placeholders → public image URLs; unknown ones are removed.
         html = replaceImagePlaceholders(html, placedAssets);
+        // Inspiration images are never embedded, even if a URL found its way into the output.
+        for (const r of referenceRows) {
+          const refUrl = supabase.storage.from('site-assets').getPublicUrl(r.storage_path).data.publicUrl;
+          html = html.split(refUrl).join('');
+        }
 
         // ── Session ──────────────────────────────────────────────────────────
         let resolvedSessionId: string | null = null;
