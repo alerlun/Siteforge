@@ -10,7 +10,7 @@ import SessionsPanel from '../components/SessionsPanel.jsx';
 import { editRequest, optionChanges } from '../lib/optionChanges.js';
 import BriefCard from '../components/BriefCard.jsx';
 import {
-  briefSummary, defaultOptions, EXTRA_BUSINESS_KEYS, mergeExtracted, optionsFromSaved, optionsPayload,
+  briefSummary, businessFromMeta, defaultOptions, EXTRA_BUSINESS_KEYS, mergeExtracted, optionsFromSaved, optionsPayload,
 } from '../lib/briefOptions.js';
 import { extractBrief } from '../lib/extractBrief.js';
 
@@ -52,6 +52,10 @@ export default function Chat() {
   const initialPrompt = location.state?.prompt ?? '';
   const initialMeta = location.state?.meta ?? null;
   const initialLeadId = location.state?.leadId ?? null;
+  // Arrived from Leads → Generate: everything about the business is known, so the chat
+  // opens straight to the BriefCard (business info folded, no extract-brief call). If the
+  // lead already has a chat, that chat is opened instead once sessions load.
+  const fromLead = Boolean(initialLeadId && initialPrompt);
 
   const isMobile = useMobile();
   const [mobileTab, setMobileTab] = useState('chat');
@@ -60,15 +64,24 @@ export default function Chat() {
   const [sessionsLoading, setSessionsLoading] = useState(true);
   const [activeSessionId, setActiveSessionId] = useState(null);
 
-  const [messages, setMessages] = useState([]);
-  const [input, setInput] = useState(initialPrompt);
+  const [messages, setMessages] = useState(() => (
+    fromLead ? [{ role: 'user', content: initialPrompt, pending: true }] : []
+  ));
+  const [input, setInput] = useState(fromLead ? '' : initialPrompt);
   // The brief (generation options), see defaultOptions() in lib/briefOptions.js.
   const [options, setOptions] = useState(() => defaultOptions(initialMeta));
   const optionsRef = useRef(options);
   optionsRef.current = options;
-  // The open BriefCard, null when none: { prompt, reading, upfront, building }.
-  // prompt = every message typed since the card opened; building = hidden while generating.
-  const [brief, setBrief] = useState(null);
+  // The open BriefCard, null when none: { prompt, reading, upfront, building, fromLead }.
+  // prompt = every message typed since the card opened; building = hidden while generating;
+  // fromLead = opened from Leads (business info starts folded).
+  const [brief, setBrief] = useState(() => (fromLead ? {
+    prompt: initialPrompt,
+    reading: false,
+    upfront: EXTRA_BUSINESS_KEYS.filter((k) => String(businessFromMeta(initialMeta)[k] ?? '').trim()),
+    building: false,
+    fromLead: true,
+  } : null));
   // Guards against a slow extract-brief answer landing after the chat changed or a newer
   // message was sent; lastExtractRef = the previous answer (see mergeExtracted).
   const extractReqRef = useRef(0);
@@ -616,8 +629,10 @@ export default function Chat() {
               {messages.map((m, i) => (
                 <Message key={i} role={m.role} content={m.content} />
               ))}
-              {brief && !brief.building && (
+              {/* A lead's card waits for the sessions: the lead may already have a chat. */}
+              {brief && !brief.building && !(brief.fromLead && sessionsLoading) && (
                 <BriefCard
+                  folded={Boolean(brief.fromLead)}
                   options={options}
                   onChange={changeOptions}
                   reading={brief.reading}

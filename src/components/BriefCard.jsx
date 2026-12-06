@@ -12,8 +12,12 @@ import {
 // reading: extract-brief is still running (fields may still fill in).
 // upfront: extra business keys (phone/address/hours) found in the text or the lead,
 // shown with name/type/location instead of under More options.
-export default function BriefCard({ options, onChange, reading, upfront = [], estimate, onBuild, disabled }) {
+// folded: start with the business info as one line ("Name · Type · Place ✎"), for leads.
+export default function BriefCard({ options, onChange, reading, upfront = [], estimate, onBuild, disabled, folded = false }) {
   const [more, setMore] = useState(false);
+  const [businessFolded, setBusinessFolded] = useState(folded);
+  const b = options.business ?? {};
+  const businessLine = [b.name, b.type, b.location].map((v) => String(v ?? '').trim()).filter(Boolean).join(' · ');
   const mainKeys = [...MAIN_BUSINESS_KEYS, ...EXTRA_BUSINESS_KEYS.filter((k) => upfront.includes(k))];
   const moreKeys = EXTRA_BUSINESS_KEYS.filter((k) => !upfront.includes(k));
 
@@ -29,9 +33,21 @@ export default function BriefCard({ options, onChange, reading, upfront = [], es
               <span className="text-[11px] text-muted" role="status">reading your message…</span>
             )}
           </div>
-          <div className={reading ? 'opacity-60 transition-opacity' : 'transition-opacity'}>
-            <BusinessFields options={options} onChange={onChange} keys={mainKeys} recommend={reading ? [] : ['name', 'type']} />
-          </div>
+          {businessFolded ? (
+            <button
+              type="button"
+              className="w-full text-left font-mono text-sm text-text hover:text-accent flex items-center justify-between gap-3"
+              title="Edit business info"
+              onClick={() => setBusinessFolded(false)}
+            >
+              <span className="truncate">{businessLine || 'No business info'}</span>
+              <span className="text-muted shrink-0" aria-hidden="true">✎</span>
+            </button>
+          ) : (
+            <div className={reading ? 'opacity-60 transition-opacity' : 'transition-opacity'}>
+              <BusinessFields options={options} onChange={onChange} keys={mainKeys} recommend={reading ? [] : ['name', 'type']} />
+            </div>
+          )}
         </div>
 
         <div className="min-w-0">
