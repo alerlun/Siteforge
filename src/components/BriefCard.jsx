@@ -13,11 +13,12 @@ import {
 // upfront: extra business keys (phone/address/hours) found in the text or the lead,
 // shown with name/type/location instead of under More options.
 // folded: start with the business info as one line ("Name · Type · Place ✎"), for leads.
+// images: the "Your images" field (an ImagesField), rendered after the style row.
 // onApplyAsEdit: set when a site is on screen and this card was opened for a "new site";
 // offers to send the text as an edit of the current site instead.
 export default function BriefCard({
   options, onChange, reading, upfront = [], estimate, onBuild, disabled, folded = false,
-  onApplyAsEdit, editEstimate,
+  onApplyAsEdit, editEstimate, images,
 }) {
   const [more, setMore] = useState(false);
   const [businessFolded, setBusinessFolded] = useState(folded);
@@ -59,6 +60,8 @@ export default function BriefCard({
           <div className="label mb-2">style</div>
           <StyleRow options={options} onChange={onChange} />
         </div>
+
+        {images}
 
         <div>
           <button

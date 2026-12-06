@@ -14,6 +14,10 @@ import {
   briefSummary, businessFromMeta, defaultOptions, EXTRA_BUSINESS_KEYS, mergeExtracted, optionsFromSaved, optionsPayload,
 } from '../lib/briefOptions.js';
 import { extractBrief } from '../lib/extractBrief.js';
+import ImagesField from '../components/ImagesField.jsx';
+import {
+  deleteAsset, linkAssetsToSession, listAssets, rejectReason, updateAsset, uploadAsset,
+} from '../lib/siteAssets.js';
 
 // generate-site accepts at most 40 history messages of up to 4000 chars each
 // (_shared/validation.ts); longer chats send only the most recent ones.
@@ -76,6 +80,16 @@ export default function Chat() {
   // The open BriefCard, null when none: { prompt, reading, upfront, building, fromLead }.
   // prompt = every message typed since the card opened; building = hidden while generating;
   // fromLead = opened from Leads (business info starts folded).
+  // The chat's uploaded images (site_assets rows + url) and uploads still in flight
+  // ({ tempId, name, kind }). Images added in a chat that does not exist yet have no
+  // session_id until the first build creates the chat (see runGeneration).
+  const [assets, setAssets] = useState([]);
+  const [uploads, setUploads] = useState([]);
+  const [assetError, setAssetError] = useState('');
+  // Bumped whenever another chat is shown, so a slow upload or list lands only in its own.
+  const chatGenRef = useRef(0);
+  const activeSessionRef = useRef(null);
+  activeSessionRef.current = activeSessionId;
   // The open result-chip card ('style' | 'business' | 'sections' | 'more'), null when none.
   const [chipCard, setChipCard] = useState(null);
   // extract-brief is deciding whether a message is an edit or a new site.
@@ -224,11 +238,13 @@ export default function Chat() {
     // chat starts from the lead's details.
     setOptions(defaultOptions(sessionLeadId && sessionLeadId === initialLeadId ? initialMeta : null));
     setBuiltOptions(null);
+    resetImages();
     if (!id) return;
-    const [{ data: msgs }, { data: sites }, { data: sessionRow }] = await Promise.all([
+    const [{ data: msgs }, { data: sites }, { data: sessionRow }, chatAssets] = await Promise.all([
       supabase.from('chat_messages').select('*').eq('session_id', id).order('created_at'),
       supabase.from('generated_sites').select('*').eq('session_id', id).order('created_at', { ascending: false }).limit(1),
       supabase.from('chat_sessions').select('options').eq('id', id).maybeSingle(),
+      listAssets(id),
     ]);
     // Another chat was picked while this one loaded.
     if (selectingRef.current !== id) return;
@@ -253,6 +269,62 @@ export default function Chat() {
     }
     if (loaded) setOptions(loaded);
     if (site) setBuiltOptions(loaded);
+    setAssets(chatAssets);
+  }
+
+  // ── Uploaded images ──
+  function resetImages() {
+    chatGenRef.current += 1;
+    setAssets([]);
+    setUploads([]);
+    setAssetError('');
+  }
+
+  async function addImages(files, kind) {
+    setAssetError('');
+    const problems = [];
+    const ok = [];
+    for (const file of files) {
+      const why = rejectReason(file);
+      if (why) problems.push(why); else ok.push(file);
+    }
+    if (problems.length) setAssetError(problems.join(' '));
+    const gen = chatGenRef.current;
+    await Promise.all(ok.map(async (file) => {
+      const tempId = crypto.randomUUID();
+      setUploads((prev) => [...prev, { tempId, name: file.name, kind }]);
+      try {
+        let row = await uploadAsset({ file, userId: user.id, sessionId: activeSessionRef.current, kind });
+        // The first build created the chat while this was uploading: attach it now.
+        if (!row.session_id && activeSessionRef.current && gen === chatGenRef.current) {
+          await linkAssetsToSession([row.id], activeSessionRef.current);
+          row = { ...row, session_id: activeSessionRef.current };
+        }
+        if (gen === chatGenRef.current) setAssets((prev) => [...prev, row]);
+      } catch (err) {
+        if (gen === chatGenRef.current) setAssetError((prev) => [prev, err.message].filter(Boolean).join(' '));
+      } finally {
+        setUploads((prev) => prev.filter((u) => u.tempId !== tempId));
+      }
+    }));
+  }
+
+  async function changeImage(asset, patch) {
+    try {
+      const row = await updateAsset(asset.id, patch);
+      setAssets((prev) => prev.map((a) => (a.id === row.id ? row : a)));
+    } catch (err) {
+      setAssetError(err.message);
+    }
+  }
+
+  async function removeImage(asset) {
+    try {
+      await deleteAsset(asset);
+      setAssets((prev) => prev.filter((a) => a.id !== asset.id));
+    } catch (err) {
+      setAssetError(err.message);
+    }
   }
 
   // The brief is saved to the chat when a generation that used it succeeds (runGeneration),
@@ -274,6 +346,7 @@ export default function Chat() {
     setError('');
     setLimitHit(false);
     setOptions(defaultOptions(initialMeta));
+    resetImages();
   }
 
   async function deleteSession(id) {
@@ -284,6 +357,8 @@ export default function Chat() {
     }
     if (id === activeSessionId) {
       setActiveSessionId(null);
+      // The chat's images are kept in Storage (session_id set null), just not shown.
+      resetImages();
       setMessages([]);
       setHtml('');
       setLatestSite(null);
@@ -496,6 +571,13 @@ export default function Chat() {
       }
       if (shown) setMessages((prev) => prev.map((m) => (m.pending ? { ...m, pending: false } : m)));
 
+      // Images added before the chat existed belong to it from now on.
+      const unlinked = assets.filter((a) => !a.session_id).map((a) => a.id);
+      if (sessionToUse && unlinked.length) {
+        await linkAssetsToSession(unlinked, sessionToUse);
+        setAssets((prev) => prev.map((a) => (a.session_id ? a : { ...a, session_id: sessionToUse })));
+      }
+
       // A build from the card or an option change: remember the brief with the chat.
       if (action && sessionToUse) {
         const { error: optErr } = await supabase
@@ -595,6 +677,20 @@ export default function Chat() {
     ro.observe(el);
     return () => ro.disconnect();
   }, [isMobile]);
+
+  const ownImagesField = (
+    <ImagesField
+      kind="asset"
+      title="your images"
+      hint="Logo or photos of the business: drop here or click (JPG, PNG, WebP · max 10 MB)"
+      assets={assets}
+      uploads={uploads}
+      onAdd={addImages}
+      onUpdate={changeImage}
+      onRemove={removeImage}
+      disabled={busy}
+    />
+  );
 
   // Fullscreen shows the same sandboxed iframe in an overlay. It must not open the blob
   // URL in a new tab: a top-level blob: document runs in the app's origin without a
@@ -728,6 +824,7 @@ export default function Chat() {
                   upfront={brief.upfront}
                   estimate={rebuildEstimate}
                   onBuild={buildFromBrief}
+                  images={ownImagesField}
                   onApplyAsEdit={brief.fresh && html ? applyBriefAsEdit : undefined}
                   editEstimate={applyEstimate}
                   disabled={busy}
@@ -758,6 +855,7 @@ export default function Chat() {
                       onClose={() => openChip(null)}
                       applyEstimate={applyEstimate}
                       rebuildEstimate={rebuildEstimate}
+                      images={ownImagesField}
                       disabled={busy}
                     />
                   )}
@@ -781,6 +879,12 @@ export default function Chat() {
                     <Link to="/app/settings" className="btn text-xs">Share</Link>
                     <button className="font-mono text-xs text-muted hover:text-accent" onClick={() => setReferralNudge(false)}>✕</button>
                   </div>
+                </div>
+              )}
+              {assetError && (
+                <div className="card p-3 font-mono text-xs text-accent border-accent flex items-start justify-between gap-3">
+                  <span>{assetError}</span>
+                  <button type="button" className="text-muted hover:text-accent" onClick={() => setAssetError('')} aria-label="Dismiss">✕</button>
                 </div>
               )}
               {error && (

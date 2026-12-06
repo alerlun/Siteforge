@@ -11,6 +11,7 @@ export const CHIPS = [
   { id: 'style', label: '🎨 Style', title: 'Style' },
   { id: 'business', label: '✏️ Business info', title: 'Business info' },
   { id: 'sections', label: '➕ Section', title: 'Sections' },
+  { id: 'images', label: '🖼 Images', title: 'Your images' },
   { id: 'more', label: '⋯ More', title: 'Colour, tone & language' },
 ];
 
@@ -38,8 +39,10 @@ export function ResultChips({ open, onOpen }) {
 }
 
 // changes: optionChanges(built, options). onApply(changes) runs the right action.
+// images: the ImagesField for the 'images' chip. Images are saved as they are added or
+// removed; the next build or edit uses them.
 export function ChipCard({
-  kind, options, onChange, changes, onApply, onClose, applyEstimate, rebuildEstimate, disabled,
+  kind, options, onChange, changes, onApply, onClose, applyEstimate, rebuildEstimate, disabled, images,
 }) {
   const chip = CHIPS.find((c) => c.id === kind);
   if (!chip) return null;
@@ -59,6 +62,7 @@ export function ChipCard({
         {kind === 'style' && <StyleRow options={options} onChange={onChange} />}
         {kind === 'business' && <BusinessFields options={options} onChange={onChange} keys={ALL_BUSINESS_KEYS} />}
         {kind === 'sections' && <SectionsField options={options} onChange={onChange} />}
+        {kind === 'images' && images}
         {kind === 'more' && (
           <>
             <ColorField options={options} onChange={onChange} />
@@ -67,6 +71,11 @@ export function ChipCard({
           </>
         )}
 
+        {kind === 'images' ? (
+          <p className="text-[11px] text-muted">
+            Saved with this chat. Ask for them in a message, e.g. "add the team photo to the about section".
+          </p>
+        ) : (
         <div className="flex flex-wrap items-center justify-end gap-x-4 gap-y-2">
           {changes.rebuild && hasEdits && (
             <span className="text-[11px] text-muted">A rebuild also applies the other changes.</span>
@@ -85,6 +94,7 @@ export function ChipCard({
                 : `Apply changes · ~${formatCredits(applyEstimate)} credits`}
           </button>
         </div>
+        )}
       </fieldset>
     </div>
   );
