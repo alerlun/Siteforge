@@ -9,6 +9,7 @@ import SaleModal from '../components/SaleModal.jsx';
 import SessionsPanel from '../components/SessionsPanel.jsx';
 import { editRequest, optionChanges } from '../lib/optionChanges.js';
 import BriefCard from '../components/BriefCard.jsx';
+import { ChipCard, ResultChips } from '../components/ResultChips.jsx';
 import {
   briefSummary, businessFromMeta, defaultOptions, EXTRA_BUSINESS_KEYS, mergeExtracted, optionsFromSaved, optionsPayload,
 } from '../lib/briefOptions.js';
@@ -75,6 +76,8 @@ export default function Chat() {
   // The open BriefCard, null when none: { prompt, reading, upfront, building, fromLead }.
   // prompt = every message typed since the card opened; building = hidden while generating;
   // fromLead = opened from Leads (business info starts folded).
+  // The open result-chip card ('style' | 'business' | 'sections' | 'more'), null when none.
+  const [chipCard, setChipCard] = useState(null);
   // extract-brief is deciding whether a message is an edit or a new site.
   const [classifying, setClassifying] = useState(false);
   // The brief of the site on screen while a "new site" card is open (see openBrief).
@@ -185,6 +188,25 @@ export default function Chat() {
     lastExtractRef.current = null;
     optionsBeforeBriefRef.current = null;
     setBrief(null);
+    setChipCard(null);
+  }
+
+  // Result chips. Options edited in a chip card are only a draft: closing the card or
+  // opening another one puts back what the site on screen was built with.
+  function revertToBuilt() {
+    if (!builtOptions) return;
+    optionsRef.current = builtOptions;
+    setOptions(builtOptions);
+  }
+  function openChip(id) {
+    revertToBuilt();
+    setChipCard(id);
+  }
+  async function applyChip(changes) {
+    const ok = changes.rebuild
+      ? await runGeneration(changes.rebuildReason, { action: 'build', estimate: rebuildEstimate })
+      : await runGeneration(editRequest(changes.edits), { action: 'edit', estimate: applyEstimate });
+    if (ok) setChipCard(null);
   }
 
   async function selectSession(id) {
@@ -273,6 +295,8 @@ export default function Chat() {
     e.preventDefault();
     const text = input.trim();
     if (!text || busy || classifying) return;
+    // Typing instead of using an open chip card: drop that card's draft.
+    if (chipCard) openChip(null);
     // Without a site on screen every message describes the site to build, and a message
     // sent while a card is open adds to that card: show / update the card.
     if (!html || brief) {
@@ -385,7 +409,9 @@ export default function Chat() {
     }
     const userMsg = { role: 'user', content: userContent };
     const history = historyFor(messages);
-    const sentOptions = options;
+    // optionsRef, not options: a chip draft reverted in this same event (openChip(null))
+    // has not re-rendered yet.
+    const sentOptions = optionsRef.current;
     if (!shown) setMessages((prev) => [...prev, userMsg]);
     if (clearInput) setInput('');
     setProgress(null);
@@ -412,7 +438,7 @@ export default function Chat() {
     }
 
     try {
-      const opts = optionsPayload(options);
+      const opts = optionsPayload(sentOptions);
       const business = opts?.business;
       const data = await callFunction('generate-site', {
         prompt: userContent,
@@ -494,8 +520,8 @@ export default function Chat() {
 
       setHtml(data.html);
       setLatestSite(site);
-      // A build uses every option; Apply changes applied them as an edit. A free-text
-      // edit leaves the panel's pending changes pending.
+      // A build uses every option; an edit (chip or typed) was sent with these options.
+      // Without an action the server chose, and a server-side edit changes no option.
       if (!data.edited || action === 'edit') setBuiltOptions(sentOptions);
       setMessages((prev) => [
         ...prev,
@@ -529,7 +555,7 @@ export default function Chat() {
   const businessForFile = latestSite?.business_name || options.business?.name || 'site';
 
   const hasSite = Boolean(html);
-  const pending = hasSite ? optionChanges(builtOptions, options) : null;
+  const chipChanges = chipCard ? optionChanges(builtOptions ?? defaultOptions(null), options) : null;
   const rebuildEstimate = estimateCredits('generation', historyFor(messages).reduce((n, m) => n + m.content.length, 0));
   const applyEstimate = estimateCredits('edit', html.length);
 
@@ -719,6 +745,24 @@ export default function Chat() {
                 )
                 : <TypingIndicator />)}
               {classifying && <TypingIndicator label="reading" />}
+              {hasSite && !busy && !brief && !classifying && (
+                <div className="space-y-3">
+                  <ResultChips open={chipCard} onOpen={openChip} />
+                  {chipCard && (
+                    <ChipCard
+                      kind={chipCard}
+                      options={options}
+                      onChange={changeOptions}
+                      changes={chipChanges}
+                      onApply={applyChip}
+                      onClose={() => openChip(null)}
+                      applyEstimate={applyEstimate}
+                      rebuildEstimate={rebuildEstimate}
+                      disabled={busy}
+                    />
+                  )}
+                </div>
+              )}
               {limitHit && (
                 <div className="card border-accent p-4 font-mono text-sm">
                   Not enough credits. Balance: {formatCredits(creditBalance)}.{' '}
@@ -745,33 +789,6 @@ export default function Chat() {
                 </div>
               )}
             </div>
-            {pending && (pending.rebuild || pending.edits.length > 0) && (
-              <div className="border-t border-border px-3 py-2 flex items-center justify-between gap-2 font-mono text-xs">
-                <span className="text-muted">
-                  {pending.rebuild ? 'Style or language changed' : `${pending.edits.length} option change${pending.edits.length === 1 ? '' : 's'}`}
-                </span>
-                {pending.rebuild ? (
-                  <button
-                    type="button"
-                    className="btn-primary text-xs px-2 py-1 whitespace-nowrap"
-                    disabled={busy}
-                    title="A new build uses all current options"
-                    onClick={() => runGeneration(pending.rebuildReason, { action: 'build', estimate: rebuildEstimate })}
-                  >
-                    Rebuild with new style · ~{formatCredits(rebuildEstimate)} credits
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    className="btn-primary text-xs px-2 py-1 whitespace-nowrap"
-                    disabled={busy}
-                    onClick={() => runGeneration(editRequest(pending.edits), { action: 'edit', estimate: applyEstimate })}
-                  >
-                    Apply changes · ~{formatCredits(applyEstimate)} credits
-                  </button>
-                )}
-              </div>
-            )}
             <form onSubmit={onSubmit} className="border-t border-border p-3 flex gap-2">
               <textarea
                 className="input font-mono resize-none flex-1"
