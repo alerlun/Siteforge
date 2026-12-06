@@ -2,7 +2,8 @@
 // Order: cancel any Stripe subscription (so billing stops), detach users this account
 // referred, then delete the auth user. Everything else cascades from auth.users ->
 // profiles (leads, chat_sessions, chat_messages, generated_sites, credit_ledger,
-// referral_activations); stripe_events.user_id is set null.
+// referral_activations, site_assets); stripe_events.user_id is set null.
+// Storage files do not cascade: the user's site-assets folder is emptied before that.
 import { corsHeaders } from '../_shared/cors.ts';
 import { adminClient, getUser } from '../_shared/auth.ts';
 import { getStripeConfig } from '../_shared/stripe.ts';
@@ -59,6 +60,10 @@ Deno.serve(async (req) => {
       .eq('referred_by', user.id);
     if (detachErr) throw new Error(`detach referrals: ${detachErr.message}`);
 
+    // Uploaded images (site-assets/<user_id>/…). Sites already sent to clients lose
+    // their images: the account and its data are going away, so are its files.
+    await removeUserFiles(supabase, user.id);
+
     const { error: deleteErr } = await supabase.auth.admin.deleteUser(user.id);
     if (deleteErr) throw new Error(`delete user: ${deleteErr.message}`);
 
@@ -71,3 +76,18 @@ Deno.serve(async (req) => {
     return fromHttpError(err);
   }
 });
+
+// Empties the user's folder in the site-assets bucket. Files are flat (<user_id>/<uuid>.webp)
+// and capped at 300 per user by the insert policy, so a few pages always cover it.
+// deno-lint-ignore no-explicit-any
+async function removeUserFiles(supabase: any, userId: string): Promise<void> {
+  const bucket = supabase.storage.from('site-assets');
+  for (let page = 0; page < 10; page++) {
+    const { data, error } = await bucket.list(userId, { limit: 100 });
+    if (error) throw new Error(`list files: ${error.message}`);
+    if (!data?.length) return;
+    const paths = data.map((f: { name: string }) => `${userId}/${f.name}`);
+    const { error: removeErr } = await bucket.remove(paths);
+    if (removeErr) throw new Error(`remove files: ${removeErr.message}`);
+  }
+}

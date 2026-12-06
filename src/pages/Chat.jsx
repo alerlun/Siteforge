@@ -14,6 +14,11 @@ import {
   briefSummary, businessFromMeta, defaultOptions, EXTRA_BUSINESS_KEYS, mergeExtracted, optionsFromSaved, optionsPayload,
 } from '../lib/briefOptions.js';
 import { extractBrief } from '../lib/extractBrief.js';
+import ImagesField from '../components/ImagesField.jsx';
+import { ACCEPT_ATTR } from '../lib/siteAssets.js';
+import {
+  deleteAsset, linkAssetsToSession, listAssets, rejectReason, updateAsset, uploadAsset,
+} from '../lib/siteAssets.js';
 
 // generate-site accepts at most 40 history messages of up to 4000 chars each
 // (_shared/validation.ts); longer chats send only the most recent ones.
@@ -76,6 +81,21 @@ export default function Chat() {
   // The open BriefCard, null when none: { prompt, reading, upfront, building, fromLead }.
   // prompt = every message typed since the card opened; building = hidden while generating;
   // fromLead = opened from Leads (business info starts folded).
+  // The chat's uploaded images (site_assets rows + url) and uploads still in flight
+  // ({ tempId, name, kind }). Images added in a chat that does not exist yet have no
+  // session_id until the first build creates the chat (see runGeneration).
+  const [assets, setAssets] = useState([]);
+  const [uploads, setUploads] = useState([]);
+  const [assetError, setAssetError] = useState('');
+  // Bumped whenever another chat is shown, so a slow upload or list lands only in its own.
+  const chatGenRef = useRef(0);
+  const activeSessionRef = useRef(null);
+  activeSessionRef.current = activeSessionId;
+  // Image counts for the build estimates (lib/credits.js caps them like the server).
+  const imageCounts = {
+    assets: assets.filter((x) => x.kind === 'asset').length,
+    references: assets.filter((x) => x.kind === 'reference').length,
+  };
   // The open result-chip card ('style' | 'business' | 'sections' | 'more'), null when none.
   const [chipCard, setChipCard] = useState(null);
   // extract-brief is deciding whether a message is an edit or a new site.
@@ -124,7 +144,7 @@ export default function Chat() {
   // answers 402 if it turns out to be a (more expensive) new build the balance can't cover.
   const genEstimate = html
     ? estimateCredits('edit', html.length)
-    : estimateCredits('generation', historyFor(messages).reduce((n, m) => n + m.content.length, 0));
+    : estimateCredits('generation', historyFor(messages).reduce((n, m) => n + m.content.length, 0), imageCounts);
   const planLabel = isPro ? '[PRO]' : '[FREE]';
 
   // Load sessions on mount.
@@ -224,11 +244,13 @@ export default function Chat() {
     // chat starts from the lead's details.
     setOptions(defaultOptions(sessionLeadId && sessionLeadId === initialLeadId ? initialMeta : null));
     setBuiltOptions(null);
+    resetImages();
     if (!id) return;
-    const [{ data: msgs }, { data: sites }, { data: sessionRow }] = await Promise.all([
+    const [{ data: msgs }, { data: sites }, { data: sessionRow }, chatAssets] = await Promise.all([
       supabase.from('chat_messages').select('*').eq('session_id', id).order('created_at'),
       supabase.from('generated_sites').select('*').eq('session_id', id).order('created_at', { ascending: false }).limit(1),
       supabase.from('chat_sessions').select('options').eq('id', id).maybeSingle(),
+      listAssets(id),
     ]);
     // Another chat was picked while this one loaded.
     if (selectingRef.current !== id) return;
@@ -253,6 +275,62 @@ export default function Chat() {
     }
     if (loaded) setOptions(loaded);
     if (site) setBuiltOptions(loaded);
+    setAssets(chatAssets);
+  }
+
+  // ── Uploaded images ──
+  function resetImages() {
+    chatGenRef.current += 1;
+    setAssets([]);
+    setUploads([]);
+    setAssetError('');
+  }
+
+  async function addImages(files, kind) {
+    setAssetError('');
+    const problems = [];
+    const ok = [];
+    for (const file of files) {
+      const why = rejectReason(file);
+      if (why) problems.push(why); else ok.push(file);
+    }
+    if (problems.length) setAssetError(problems.join(' '));
+    const gen = chatGenRef.current;
+    await Promise.all(ok.map(async (file) => {
+      const tempId = crypto.randomUUID();
+      setUploads((prev) => [...prev, { tempId, name: file.name, kind }]);
+      try {
+        let row = await uploadAsset({ file, userId: user.id, sessionId: activeSessionRef.current, kind });
+        // The first build created the chat while this was uploading: attach it now.
+        if (!row.session_id && activeSessionRef.current && gen === chatGenRef.current) {
+          await linkAssetsToSession([row.id], activeSessionRef.current);
+          row = { ...row, session_id: activeSessionRef.current };
+        }
+        if (gen === chatGenRef.current) setAssets((prev) => [...prev, row]);
+      } catch (err) {
+        if (gen === chatGenRef.current) setAssetError((prev) => [prev, err.message].filter(Boolean).join(' '));
+      } finally {
+        setUploads((prev) => prev.filter((u) => u.tempId !== tempId));
+      }
+    }));
+  }
+
+  async function changeImage(asset, patch) {
+    try {
+      const row = await updateAsset(asset.id, patch);
+      setAssets((prev) => prev.map((a) => (a.id === row.id ? row : a)));
+    } catch (err) {
+      setAssetError(err.message);
+    }
+  }
+
+  async function removeImage(asset) {
+    try {
+      await deleteAsset(asset);
+      setAssets((prev) => prev.filter((a) => a.id !== asset.id));
+    } catch (err) {
+      setAssetError(err.message);
+    }
   }
 
   // The brief is saved to the chat when a generation that used it succeeds (runGeneration),
@@ -274,6 +352,7 @@ export default function Chat() {
     setError('');
     setLimitHit(false);
     setOptions(defaultOptions(initialMeta));
+    resetImages();
   }
 
   async function deleteSession(id) {
@@ -284,6 +363,8 @@ export default function Chat() {
     }
     if (id === activeSessionId) {
       setActiveSessionId(null);
+      // The chat's images are kept in Storage (session_id set null), just not shown.
+      resetImages();
       setMessages([]);
       setHtml('');
       setLatestSite(null);
@@ -444,6 +525,8 @@ export default function Chat() {
         prompt: userContent,
         options: opts,
         action: action ?? null,
+        // The chat's uploaded images; the server keeps only the caller's own and caps them.
+        assetIds: assets.map((a) => a.id),
         // Legacy fields, kept so an older deployed generate-site still gets the basics.
         businessName: business?.name ?? null,
         businessType: business?.type ?? null,
@@ -495,6 +578,13 @@ export default function Chat() {
           .insert({ session_id: sessionToUse, user_id: user.id, role: 'user', content: userContent }));
       }
       if (shown) setMessages((prev) => prev.map((m) => (m.pending ? { ...m, pending: false } : m)));
+
+      // Images added before the chat existed belong to it from now on.
+      const unlinked = assets.filter((a) => !a.session_id).map((a) => a.id);
+      if (sessionToUse && unlinked.length) {
+        await linkAssetsToSession(unlinked, sessionToUse);
+        setAssets((prev) => prev.map((a) => (a.session_id ? a : { ...a, session_id: sessionToUse })));
+      }
 
       // A build from the card or an option change: remember the brief with the chat.
       if (action && sessionToUse) {
@@ -556,7 +646,7 @@ export default function Chat() {
 
   const hasSite = Boolean(html);
   const chipChanges = chipCard ? optionChanges(builtOptions ?? defaultOptions(null), options) : null;
-  const rebuildEstimate = estimateCredits('generation', historyFor(messages).reduce((n, m) => n + m.content.length, 0));
+  const rebuildEstimate = estimateCredits('generation', historyFor(messages).reduce((n, m) => n + m.content.length, 0), imageCounts);
   const applyEstimate = estimateCredits('edit', html.length);
 
   // Divider drag: the chat column follows the pointer up to the preview's minimum width;
@@ -595,6 +685,44 @@ export default function Chat() {
     ro.observe(el);
     return () => ro.disconnect();
   }, [isMobile]);
+
+  const ownImagesField = (
+    <ImagesField
+      kind="asset"
+      title="your images"
+      hint="Logo or photos of the business: drop here or click (JPG, PNG, WebP · max 10 MB)"
+      assets={assets}
+      uploads={uploads}
+      onAdd={addImages}
+      onUpdate={changeImage}
+      onRemove={removeImage}
+      disabled={busy}
+    />
+  );
+  const inspirationField = (
+    <ImagesField
+      kind="reference"
+      title="inspiration"
+      hint="Screenshots or sites you like: used for layout and mood only, never shown on the site"
+      assets={assets}
+      uploads={uploads}
+      onAdd={addImages}
+      onUpdate={changeImage}
+      onRemove={removeImage}
+      disabled={busy}
+    />
+  );
+  // The Attach button and Ctrl+V add inspiration (switchable on the thumbnail).
+  const attachInputRef = useRef(null);
+  function onPasteImages(e) {
+    const files = [...(e.clipboardData?.files ?? [])].filter((f) => f.type.startsWith('image/'));
+    if (!files.length) return;
+    e.preventDefault();
+    addImages(files, 'reference');
+  }
+  // Images are shown in the brief card or the Images chip card; otherwise a small strip
+  // above the input says what is attached.
+  const showAttachStrip = (assets.length > 0 || uploads.length > 0) && !brief && chipCard !== 'images';
 
   // Fullscreen shows the same sandboxed iframe in an overlay. It must not open the blob
   // URL in a new tab: a top-level blob: document runs in the app's origin without a
@@ -728,6 +856,8 @@ export default function Chat() {
                   upfront={brief.upfront}
                   estimate={rebuildEstimate}
                   onBuild={buildFromBrief}
+                  images={ownImagesField}
+                  inspiration={inspirationField}
                   onApplyAsEdit={brief.fresh && html ? applyBriefAsEdit : undefined}
                   editEstimate={applyEstimate}
                   disabled={busy}
@@ -758,6 +888,7 @@ export default function Chat() {
                       onClose={() => openChip(null)}
                       applyEstimate={applyEstimate}
                       rebuildEstimate={rebuildEstimate}
+                      images={<>{ownImagesField}{inspirationField}</>}
                       disabled={busy}
                     />
                   )}
@@ -783,12 +914,38 @@ export default function Chat() {
                   </div>
                 </div>
               )}
+              {assetError && (
+                <div className="card p-3 font-mono text-xs text-accent border-accent flex items-start justify-between gap-3">
+                  <span>{assetError}</span>
+                  <button type="button" className="text-muted hover:text-accent" onClick={() => setAssetError('')} aria-label="Dismiss">✕</button>
+                </div>
+              )}
               {error && (
                 <div className="card p-4 font-mono text-xs text-accent border-accent">
                   {error}
                 </div>
               )}
             </div>
+            {showAttachStrip && (
+              <div className="border-t border-border px-3 pt-2 flex items-center gap-2 font-mono text-[11px] text-muted overflow-x-auto">
+                <span className="label shrink-0">attached</span>
+                {assets.map((a) => (
+                  <img
+                    key={a.id}
+                    src={a.url}
+                    alt={a.kind === 'reference' ? 'inspiration' : (a.role ?? 'image')}
+                    title={a.kind === 'reference' ? 'Inspiration' : a.role ?? ''}
+                    className={`w-8 h-8 object-cover border shrink-0 ${a.kind === 'reference' ? 'border-dashed border-muted' : 'border-border'}`}
+                  />
+                ))}
+                {uploads.length > 0 && <span className="label shrink-0">uploading {uploads.length}…</span>}
+                {html && (
+                  <button type="button" className="label shrink-0 hover:text-accent" onClick={() => openChip('images')}>
+                    manage →
+                  </button>
+                )}
+              </div>
+            )}
             <form onSubmit={onSubmit} className="border-t border-border p-3 flex gap-2">
               <textarea
                 className="input font-mono resize-none flex-1"
@@ -805,9 +962,27 @@ export default function Chat() {
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) onSubmit(e);
                 }}
+                onPaste={onPasteImages}
                 disabled={busy || classifying}
               />
               <div className="flex flex-col gap-2 self-end">
+                <button
+                  type="button"
+                  className="btn text-xs px-2 py-1"
+                  title="Attach inspiration images (or paste with Ctrl+V)"
+                  disabled={busy}
+                  onClick={() => attachInputRef.current?.click()}
+                >
+                  Attach
+                </button>
+                <input
+                  ref={attachInputRef}
+                  type="file"
+                  accept={ACCEPT_ATTR}
+                  multiple
+                  className="hidden"
+                  onChange={(e) => { addImages([...e.target.files], 'reference'); e.target.value = ''; }}
+                />
                 <button className="btn-primary whitespace-nowrap" disabled={busy || classifying || !input.trim()}>
                   {busy ? '…' : 'Send'}
                 </button>
@@ -827,7 +1002,7 @@ export default function Chat() {
               title="Show preview"
               className="shrink-0 w-10 border-l border-border flex flex-col items-center gap-3 py-4 font-mono text-xs uppercase tracking-widest text-muted hover:text-accent hover:bg-surface"
             >
-              <span aria-hidden="true">◂</span>
+              <span aria-hidden="true">←</span>
               <span style={{ writingMode: 'vertical-rl' }}>Preview</span>
               {html && <span className="w-1.5 h-1.5 bg-accent" aria-label="site ready" />}
             </button>
@@ -849,7 +1024,7 @@ export default function Chat() {
                     title="Fold the preview to the side"
                     onClick={() => setPreviewCollapsed(true)}
                   >
-                    Hide ▸
+                    Hide →
                   </button>
                 )}
                 <button

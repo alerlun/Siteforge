@@ -17,7 +17,7 @@ export function BusinessFields({ options, onChange, keys, recommend = [] }) {
           <label key={f.key} className={`block ${f.key === 'hours' || f.key === 'address' ? 'sm:col-span-2' : ''}`}>
             <span className="flex items-baseline justify-between gap-2 font-mono text-[11px] uppercase tracking-wider text-muted mb-1">
               <span>{f.label}</span>
-              {missing && <span className="normal-case tracking-normal text-accent">Missing – recommended</span>}
+              {missing && <span className="text-accent">missing · recommended</span>}
             </span>
             <input
               className={`input font-mono text-xs w-full ${missing ? 'border-accent/60' : ''}`}
@@ -126,7 +126,7 @@ export function SectionsField({ options, onChange }) {
                 sections: on ? sections.filter((x) => x !== sec.id) : [...sections, sec.id],
               })}
             >
-              {on ? '✓ ' : '+ '}{sec.label}
+              {sec.label}
             </Chip>
           );
         })}
@@ -169,7 +169,7 @@ function StyleCard({ name, swatches, selected, onSelect }) {
           ? swatches.map((c, i) => (
             <span key={i} className="inline-block w-3 h-3 border border-border" style={{ background: c }} />
           ))
-          : <span className="inline-block h-3 text-muted">?</span>}
+          : [0, 1, 2].map((i) => <span key={i} className="inline-block w-3 h-3 border border-dashed border-muted" />)}
       </span>
       <span className="block">{name}</span>
     </button>
@@ -183,8 +183,8 @@ export function Chip({ role, selected, onClick, children }) {
       role={role}
       aria-checked={selected}
       onClick={onClick}
-      className={`border px-2 py-1 font-mono text-[11px] transition-colors ${
-        selected ? 'border-accent text-accent' : 'border-border text-muted hover:text-text'
+      className={`border px-2 py-1 font-mono text-[11px] uppercase tracking-wider transition-colors ${
+        selected ? 'bg-accent border-accent text-black' : 'border-border text-muted hover:text-accent hover:border-accent'
       }`}
       style={{ borderRadius: 2 }}
     >

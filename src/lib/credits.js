@@ -27,17 +27,25 @@ const EDIT_PROMPT_OVERHEAD_TOKENS = 1500;
 const EDIT_OUTPUT_ESTIMATE = 3000;
 const ELEMENT_BASE_INPUT_TOKENS = 300;
 const ELEMENT_MAX_OUTPUT_TOKENS = 4096;
+// Uploaded images in a build (same caps and allowances as _shared/site-assets.ts).
+const MAX_ASSETS = 8;
+const MAX_REFERENCES = 3;
+const ASSET_IMAGE_TOKENS = 350;
+const REFERENCE_IMAGE_TOKENS = 1600;
 
 // chars = history characters (generation), site characters (edit) or element +
-// instruction characters (elementEdit).
-export function estimateCredits(type = 'generation', chars = 0) {
+// instruction characters (elementEdit). images: { assets, references } counts for a
+// generation (own images / inspiration; capped like the server).
+export function estimateCredits(type = 'generation', chars = 0, images = {}) {
   let e;
   if (type === 'edit') {
     e = { input: Math.ceil(chars / HTML_CHARS_PER_TOKEN) + EDIT_PROMPT_OVERHEAD_TOKENS, cacheWrite: 0, output: EDIT_OUTPUT_ESTIMATE };
   } else if (type === 'elementEdit') {
     e = { input: ELEMENT_BASE_INPUT_TOKENS + Math.ceil(chars / HTML_CHARS_PER_TOKEN), cacheWrite: 0, output: ELEMENT_MAX_OUTPUT_TOKENS };
   } else {
-    e = { input: BUILD_BASE_INPUT_TOKENS + Math.ceil(chars / TEXT_CHARS_PER_TOKEN), cacheWrite: 2000, output: 10000 };
+    const imageTokens = Math.min(images.assets ?? 0, MAX_ASSETS) * ASSET_IMAGE_TOKENS
+      + Math.min(images.references ?? 0, MAX_REFERENCES) * REFERENCE_IMAGE_TOKENS;
+    e = { input: BUILD_BASE_INPUT_TOKENS + Math.ceil(chars / TEXT_CHARS_PER_TOKEN) + imageTokens, cacheWrite: 2000, output: 10000 };
   }
   const inRate = CREDIT_RATES.inRate;
   return Math.ceil(
