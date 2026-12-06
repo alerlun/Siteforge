@@ -35,6 +35,9 @@ export const generateSiteSchema = z.object({
   // Set by the Options panel's buttons: 'build' = Rebuild, 'edit' = Apply changes.
   // Absent = the server classifies the message (edit vs new build) as before.
   action: z.enum(['edit', 'build']).optional().nullable(),
+  // site_assets ids (own images and inspiration) to use; the server loads only the
+  // caller's rows and caps them (_shared/site-assets.ts).
+  assetIds: z.array(z.string().uuid()).max(40).optional().nullable(),
   businessName: trimmedString(120).optional().nullable(),
   businessType: trimmedString(80).optional().nullable(),
   clientLocation: trimmedString(120).optional().nullable(),

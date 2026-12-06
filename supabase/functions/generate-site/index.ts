@@ -8,6 +8,10 @@ import { enforce } from '../_shared/ratelimit.ts';
 import { checkReferralActivation } from '../_shared/referral.ts';
 import { STYLE_PRESETS } from '../_shared/style-presets.ts';
 import { LANGUAGES, type LangInfo } from '../_shared/generator-options.ts';
+import {
+  ASSET_IMAGE_TOKENS, REFERENCE_IMAGE_TOKENS, assetsPrompt, imageBlocks, loadAssets, placeAssets,
+  referencesPrompt, referenceUrls, replaceImagePlaceholders, type PlacedAsset,
+} from '../_shared/site-assets.ts';
 
 const MAX_BODY_BYTES = 640 * 1024; // currentHtml can be large in edit mode
 
@@ -75,6 +79,8 @@ function computeCredits(usage: TokenUsage, rates: CreditRates): number {
 // Builds also send the chat history the client supplies (up to 40 messages), so its size
 // is part of the build estimate (~3 characters per token for chat text); a fixed estimate
 // let a large history cost several times what was reserved.
+// Builds with uploaded images add a per-image allowance (ASSET_IMAGE_TOKENS per own image
+// at 512 px, REFERENCE_IMAGE_TOKENS per inspiration image).
 // Keep in sync with estimateCredits() in src/lib/credits.js.
 const EDIT_MAX_OUTPUT_TOKENS = 8000;
 const EDIT_OUTPUT_ESTIMATE = 3000;
@@ -83,7 +89,7 @@ const EDIT_PROMPT_OVERHEAD_TOKENS = 1500;
 const BUILD_BASE_INPUT_TOKENS = 1200;
 const TEXT_CHARS_PER_TOKEN = 3;
 
-function estimateCredits(rates: CreditRates, isEdit: boolean, historyChars: number, htmlChars = 0): number {
+function estimateCredits(rates: CreditRates, isEdit: boolean, historyChars: number, htmlChars = 0, imageTokens = 0): number {
   if (isEdit) {
     return computeCredits({
       input_tokens: Math.ceil(htmlChars / HTML_CHARS_PER_TOKEN) + EDIT_PROMPT_OVERHEAD_TOKENS,
@@ -91,7 +97,7 @@ function estimateCredits(rates: CreditRates, isEdit: boolean, historyChars: numb
     }, rates);
   }
   return computeCredits({
-    input_tokens: BUILD_BASE_INPUT_TOKENS + Math.ceil(historyChars / TEXT_CHARS_PER_TOKEN),
+    input_tokens: BUILD_BASE_INPUT_TOKENS + Math.ceil(historyChars / TEXT_CHARS_PER_TOKEN) + imageTokens,
     cache_creation_input_tokens: 2000,
     output_tokens: 10000,
   }, rates);
@@ -185,7 +191,8 @@ const SECTION_PROMPTS: Record<string, string> = {
 // Dynamic content: the chosen (or randomly selected) style, the user's options and the
 // language. Lives in a second block placed AFTER the cached prefix so the prefix remains
 // an exact match. With no options set the text is the same as before options existed.
-function buildSystemBlocks(lang: LangInfo, options?: GenerateOptions | null): [SystemBlock, SystemBlock] {
+// extraParts: further dynamic sections (uploaded images, inspiration), added before LANGUAGE.
+function buildSystemBlocks(lang: LangInfo, options?: GenerateOptions | null, extraParts: string[] = []): [SystemBlock, SystemBlock] {
   const preset = STYLE_PRESETS.find((p) => p.id === options?.styleId)
     ?? STYLE_PRESETS[Math.floor(Math.random() * STYLE_PRESETS.length)];
   const parts = [
@@ -201,6 +208,7 @@ function buildSystemBlocks(lang: LangInfo, options?: GenerateOptions | null): [S
   if (extra.length) {
     parts.push(`EXTRA SECTIONS: Besides the required sections, include these, placed between the testimonial and the CTA:\n${extra.map((s) => `- ${SECTION_PROMPTS[s]}`).join('\n')}`);
   }
+  parts.push(...extraParts);
   parts.push(`LANGUAGE: Write every visible word in ${lang.name} (${lang.nativeName}). Code excepted.`);
   return [
     {
@@ -376,9 +384,12 @@ function buildProgressReporter(send: (ev: { type: 'progress'; step: BuildStep; p
 // Anthropic Messages API: system prompt is top-level, messages are user/assistant only.
 // Returns both the text content and the token usage reported by the API.
 // Pass systemBlocks to use prompt caching; otherwise system is extracted from messages[].
+// content: a string, or content blocks (text + image) for a message with images.
+type MessageContent = string | Array<Record<string, unknown>>;
+
 async function callClaude(
   apiKey: string,
-  messages: Array<{ role: string; content: string }>,
+  messages: Array<{ role: string; content: MessageContent }>,
   temperature = 0.85,
   maxTokens = 12000,
   systemBlocks?: SystemBlock[],
@@ -386,9 +397,9 @@ async function callClaude(
   onText?: (textSoFar: string) => void,
 ): Promise<{ text: string; usage: TokenUsage }> {
   const systemParts: string[] = [];
-  const convo: Array<{ role: 'user' | 'assistant'; content: string }> = [];
+  const convo: Array<{ role: 'user' | 'assistant'; content: MessageContent }> = [];
   for (const m of messages) {
-    if (m.role === 'system') systemParts.push(m.content);
+    if (m.role === 'system' && typeof m.content === 'string') systemParts.push(m.content);
     else if (m.role === 'user' || m.role === 'assistant') convo.push({ role: m.role, content: m.content });
   }
   const body: Record<string, unknown> = {
@@ -483,7 +494,7 @@ Deno.serve(async (req) => {
     const raw = await readBoundedJson(req, MAX_BODY_BYTES);
     const parsed = generateSiteSchema.safeParse(raw);
     if (!parsed.success) return errorResponse(400, 'invalid_input', parsed.error.flatten());
-    const { prompt, options, action, history, sessionId, leadId, currentHtml } = parsed.data;
+    const { prompt, options, action, history, sessionId, leadId, currentHtml, assetIds } = parsed.data;
     // options.business (Options panel) wins per field over the legacy top-level fields,
     // which are still accepted from older clients. Empty strings count as "not set".
     const biz: NonNullable<NonNullable<GenerateOptions['business']>> = options?.business ?? {};
@@ -522,6 +533,11 @@ Deno.serve(async (req) => {
     const lang = LANGUAGES.find((l) => l.code === options?.language)
       ?? detectLanguage(clientLocation ?? '', businessName ?? '', prompt);
 
+    // Uploaded images (own + inspiration), only the caller's own rows.
+    const { assets: assetRows, references: referenceRows } = await loadAssets(supabase, user.id, assetIds);
+    const placedAssets: PlacedAsset[] = placeAssets(supabase, assetRows);
+    const buildImageTokens = assetRows.length * ASSET_IMAGE_TOKENS + referenceRows.length * REFERENCE_IMAGE_TOKENS;
+
     const hasExistingSite = typeof currentHtml === 'string'
       && /<!DOCTYPE\s+html/i.test(currentHtml)
       && currentHtml.length > 1000;
@@ -530,7 +546,7 @@ Deno.serve(async (req) => {
     // it costs tokens too and used to run for free at a zero balance (AUDIT-APP.md L2).
     const historyChars = (history ?? []).reduce((n, m) => n + m.content.length, 0);
     const cheapestEstimate = Math.min(
-      estimateCredits(rates, false, historyChars),
+      estimateCredits(rates, false, historyChars, 0, buildImageTokens),
       hasExistingSite ? estimateCredits(rates, true, historyChars, (currentHtml as string).length) : Infinity,
     );
     const balance = Number(profile.credit_balance ?? 0);
@@ -564,6 +580,7 @@ Deno.serve(async (req) => {
     const estimate = estimateCredits(
       rates, isEditMode, historyChars,
       isEditMode ? (currentHtml as string).length : 0,
+      isEditMode ? 0 : buildImageTokens,
     );
     const { data: reservationId, error: reserveErr } = await supabase.rpc('reserve_credits', {
       p_user_id: user.id, p_amount: estimate, p_action: isEditMode ? 'edit' : 'generation',
@@ -622,14 +639,24 @@ Deno.serve(async (req) => {
         } else {
           // ── BUILD: generate the website directly from the business info ────
           const buildUserMessage = `${businessInfoBlock}\n\n${prompt}`;
-          const sysBlocks = buildSystemBlocks(lang, options);
-          const buildMessages: Array<{ role: string; content: string }> = [];
+          const refUrls = referenceUrls(supabase, referenceRows);
+          const sysBlocks = buildSystemBlocks(lang, options, [
+            ...(placedAssets.length ? [assetsPrompt(placedAssets)] : []),
+            ...(refUrls.length ? [referencesPrompt(refUrls.length)] : []),
+          ]);
+          const buildMessages: Array<{ role: string; content: MessageContent }> = [];
           if (Array.isArray(history)) {
             for (const m of history) {
               if (m && (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string') buildMessages.push({ role: m.role, content: m.content });
             }
           }
-          buildMessages.push({ role: 'user', content: buildUserMessage });
+          // Images go in the final user message, after the cached system prefix.
+          buildMessages.push({
+            role: 'user',
+            content: placedAssets.length || refUrls.length
+              ? [...imageBlocks(placedAssets, refUrls), { type: 'text', text: buildUserMessage }]
+              : buildUserMessage,
+          });
 
           const reportProgress = buildProgressReporter((ev) => { void sse(ev); });
           const { text: raw, usage: buildUsage } = await callClaude(apiKey, buildMessages, 1.0, 12000, sysBlocks, MODEL, reportProgress);
@@ -652,6 +679,9 @@ Deno.serve(async (req) => {
             if (retryHtml && /<!DOCTYPE\s+html/i.test(retryHtml) && retryHtml.length > 4000) html = retryHtml;
           }
         }
+
+        // {{IMG:key}} placeholders → public image URLs; unknown ones are removed.
+        html = replaceImagePlaceholders(html, placedAssets);
 
         // ── Session ──────────────────────────────────────────────────────────
         let resolvedSessionId: string | null = null;

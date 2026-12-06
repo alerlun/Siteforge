@@ -90,6 +90,11 @@ export default function Chat() {
   const chatGenRef = useRef(0);
   const activeSessionRef = useRef(null);
   activeSessionRef.current = activeSessionId;
+  // Image counts for the build estimates (lib/credits.js caps them like the server).
+  const imageCounts = {
+    assets: assets.filter((x) => x.kind === 'asset').length,
+    references: assets.filter((x) => x.kind === 'reference').length,
+  };
   // The open result-chip card ('style' | 'business' | 'sections' | 'more'), null when none.
   const [chipCard, setChipCard] = useState(null);
   // extract-brief is deciding whether a message is an edit or a new site.
@@ -138,7 +143,7 @@ export default function Chat() {
   // answers 402 if it turns out to be a (more expensive) new build the balance can't cover.
   const genEstimate = html
     ? estimateCredits('edit', html.length)
-    : estimateCredits('generation', historyFor(messages).reduce((n, m) => n + m.content.length, 0));
+    : estimateCredits('generation', historyFor(messages).reduce((n, m) => n + m.content.length, 0), imageCounts);
   const planLabel = isPro ? '[PRO]' : '[FREE]';
 
   // Load sessions on mount.
@@ -519,6 +524,8 @@ export default function Chat() {
         prompt: userContent,
         options: opts,
         action: action ?? null,
+        // The chat's uploaded images; the server keeps only the caller's own and caps them.
+        assetIds: assets.map((a) => a.id),
         // Legacy fields, kept so an older deployed generate-site still gets the basics.
         businessName: business?.name ?? null,
         businessType: business?.type ?? null,
@@ -638,7 +645,7 @@ export default function Chat() {
 
   const hasSite = Boolean(html);
   const chipChanges = chipCard ? optionChanges(builtOptions ?? defaultOptions(null), options) : null;
-  const rebuildEstimate = estimateCredits('generation', historyFor(messages).reduce((n, m) => n + m.content.length, 0));
+  const rebuildEstimate = estimateCredits('generation', historyFor(messages).reduce((n, m) => n + m.content.length, 0), imageCounts);
   const applyEstimate = estimateCredits('edit', html.length);
 
   // Divider drag: the chat column follows the pointer up to the preview's minimum width;
