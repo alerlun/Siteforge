@@ -166,10 +166,11 @@ TECHNICAL:
 - Output raw HTML starting with <!DOCTYPE html>. No markdown, no fences, no commentary.`;
 }
 
-// Dynamic content: randomly selected style + language. Lives in a second block
-// placed AFTER the cached prefix so the prefix remains an exact match.
-function buildSystemBlocks(lang: LangInfo): [SystemBlock, SystemBlock] {
-  const preset = STYLE_PRESETS[Math.floor(Math.random() * STYLE_PRESETS.length)];
+// Dynamic content: the chosen (or randomly selected) style + language. Lives in a second
+// block placed AFTER the cached prefix so the prefix remains an exact match.
+function buildSystemBlocks(lang: LangInfo, styleId?: string | null): [SystemBlock, SystemBlock] {
+  const preset = STYLE_PRESETS.find((p) => p.id === styleId)
+    ?? STYLE_PRESETS[Math.floor(Math.random() * STYLE_PRESETS.length)];
   return [
     {
       type: 'text',
@@ -586,7 +587,7 @@ Deno.serve(async (req) => {
         } else {
           // ── BUILD: generate the website directly from the business info ────
           const buildUserMessage = `${businessInfoBlock}\n\n${prompt}`;
-          const sysBlocks = buildSystemBlocks(lang);
+          const sysBlocks = buildSystemBlocks(lang, options?.styleId);
           const buildMessages: Array<{ role: string; content: string }> = [];
           if (Array.isArray(history)) {
             for (const m of history) {

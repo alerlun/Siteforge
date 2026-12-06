@@ -1,4 +1,7 @@
 import { z } from 'https://esm.sh/zod@3.23.8';
+import { STYLE_PRESETS } from './style-presets.ts';
+
+const STYLE_PRESET_IDS = new Set(STYLE_PRESETS.map((p) => p.id));
 
 const trimmedString = (max: number) => z.string().trim().max(max);
 
@@ -13,6 +16,8 @@ export const generateOptionsSchema = z.object({
     address: trimmedString(200).optional().nullable(),
     hours: trimmedString(300).optional().nullable(),
   }).optional().nullable(),
+  // A preset id from style-presets.json; null/absent = random pick.
+  styleId: z.string().refine((id) => STYLE_PRESET_IDS.has(id), 'unknown style').optional().nullable(),
 });
 export type GenerateOptions = z.infer<typeof generateOptionsSchema>;
 

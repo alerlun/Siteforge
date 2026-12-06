@@ -1,6 +1,7 @@
 // Generation options shown in the chat column (desktop: collapsible, mobile: bottom sheet).
 // Every field is optional; untouched options mean "generate as before".
 // Field limits mirror generateOptionsSchema in supabase/functions/_shared/validation.ts.
+import { STYLE_PRESETS } from '../lib/stylePresets.js';
 
 const BUSINESS_FIELDS = [
   { key: 'name', label: 'Name', max: 120, placeholder: 'Blue Leaf Coffee' },
@@ -36,12 +37,41 @@ export function compactBusiness(business) {
   return Object.keys(out).length ? out : null;
 }
 
+// The `options` body for generate-site: only what the user set; null when nothing is.
+export function optionsPayload(options) {
+  const out = {};
+  const business = compactBusiness(options?.business);
+  if (business) out.business = business;
+  if (options?.styleId) out.styleId = options.styleId;
+  return Object.keys(out).length ? out : null;
+}
+
 export default function OptionsPanel({ options, onChange, disabled }) {
   const business = options.business ?? EMPTY_BUSINESS;
   const setBusiness = (key, value) => onChange({ ...options, business: { ...business, [key]: value } });
+  const styleId = options.styleId ?? null;
 
   return (
-    <fieldset disabled={disabled} className="space-y-3">
+    <fieldset disabled={disabled} className="space-y-4">
+      <div>
+        <div className="label mb-2">style</div>
+        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2" role="radiogroup" aria-label="Style">
+          <StyleCard
+            name="Surprise me"
+            selected={styleId === null}
+            onSelect={() => onChange({ ...options, styleId: null })}
+          />
+          {STYLE_PRESETS.map((p) => (
+            <StyleCard
+              key={p.id}
+              name={p.name}
+              swatches={p.swatches}
+              selected={styleId === p.id}
+              onSelect={() => onChange({ ...options, styleId: p.id })}
+            />
+          ))}
+        </div>
+      </div>
       <div>
         <div className="label mb-2">business info</div>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
@@ -60,5 +90,28 @@ export default function OptionsPanel({ options, onChange, disabled }) {
         </div>
       </div>
     </fieldset>
+  );
+}
+
+function StyleCard({ name, swatches, selected, onSelect }) {
+  return (
+    <button
+      type="button"
+      role="radio"
+      aria-checked={selected}
+      onClick={onSelect}
+      className={`card p-2 text-left font-mono text-[11px] leading-tight transition-colors ${
+        selected ? 'border-accent text-accent' : 'text-text hover:border-accent'
+      }`}
+    >
+      <span className="flex gap-1 mb-1.5" aria-hidden="true">
+        {swatches
+          ? swatches.map((c, i) => (
+            <span key={i} className="inline-block w-3 h-3 border border-border" style={{ background: c }} />
+          ))
+          : <span className="inline-block h-3 text-muted">?</span>}
+      </span>
+      <span className="block">{name}</span>
+    </button>
   );
 }

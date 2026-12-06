@@ -7,7 +7,7 @@ import { downloadHtml } from '../lib/utils.js';
 import { estimateCredits, formatCredits, formatCreditsShort, MONTHLY_ALLOWANCE } from '../lib/credits.js';
 import SaleModal from '../components/SaleModal.jsx';
 import SessionsPanel from '../components/SessionsPanel.jsx';
-import OptionsPanel, { businessFromMeta, compactBusiness } from '../components/OptionsPanel.jsx';
+import OptionsPanel, { businessFromMeta, optionsPayload } from '../components/OptionsPanel.jsx';
 
 // generate-site accepts at most 40 history messages of up to 4000 chars each
 // (_shared/validation.ts); longer chats send only the most recent ones.
@@ -47,8 +47,8 @@ export default function Chat() {
 
   const [messages, setMessages] = useState([]);
   const [input, setInput] = useState(initialPrompt);
-  // Options panel state: { business: { name, type, location, phone, address, hours } }.
-  const [options, setOptions] = useState(() => ({ business: businessFromMeta(initialMeta) }));
+  // Options panel state: { business: { name, type, location, phone, address, hours }, styleId }.
+  const [options, setOptions] = useState(() => ({ business: businessFromMeta(initialMeta), styleId: null }));
   // Desktop: open in a new chat without a site, collapsed once a site exists.
   // Mobile: a bottom sheet, closed until the Options button is tapped.
   const [optionsOpen, setOptionsOpen] = useState(true);
@@ -175,7 +175,7 @@ export default function Chat() {
     setLatestSite(null);
     setError('');
     setLimitHit(false);
-    setOptions({ business: businessFromMeta(initialMeta) });
+    setOptions({ business: businessFromMeta(initialMeta), styleId: null });
   }
 
   async function deleteSession(id) {
@@ -231,10 +231,11 @@ export default function Chat() {
     }
 
     try {
-      const business = compactBusiness(options.business);
+      const opts = optionsPayload(options);
+      const business = opts?.business;
       const data = await callFunction('generate-site', {
         prompt: userContent,
-        options: business ? { business } : null,
+        options: opts,
         // Legacy fields, kept so an older deployed generate-site still gets the basics.
         businessName: business?.name ?? null,
         businessType: business?.type ?? null,
