@@ -75,6 +75,10 @@ export default function Chat() {
   // The open BriefCard, null when none: { prompt, reading, upfront, building, fromLead }.
   // prompt = every message typed since the card opened; building = hidden while generating;
   // fromLead = opened from Leads (business info starts folded).
+  // extract-brief is deciding whether a message is an edit or a new site.
+  const [classifying, setClassifying] = useState(false);
+  // The brief of the site on screen while a "new site" card is open (see openBrief).
+  const optionsBeforeBriefRef = useRef(null);
   const [brief, setBrief] = useState(() => (fromLead ? {
     prompt: initialPrompt,
     reading: false,
@@ -179,6 +183,7 @@ export default function Chat() {
   function closeBrief() {
     extractReqRef.current += 1;
     lastExtractRef.current = null;
+    optionsBeforeBriefRef.current = null;
     setBrief(null);
   }
 
@@ -264,27 +269,63 @@ export default function Chat() {
     loadSessions();
   }
 
-  function onSubmit(e) {
+  async function onSubmit(e) {
     e.preventDefault();
-    if (!input.trim() || busy) return;
-    // Without a site on screen every message describes the site to build: show the card.
-    if (!html) {
-      openBrief(input.trim());
+    const text = input.trim();
+    if (!text || busy || classifying) return;
+    // Without a site on screen every message describes the site to build, and a message
+    // sent while a card is open adds to that card: show / update the card.
+    if (!html || brief) {
+      openBrief(text);
       return;
     }
-    runGeneration(input.trim(), { estimate: genEstimate, clearInput: true });
+    // A site is on screen: extract-brief decides between an edit and a new site.
+    setError('');
+    setClassifying(true);
+    const req = ++extractReqRef.current;
+    const answer = await extractBrief(text, { hasSite: true });
+    setClassifying(false);
+    if (req !== extractReqRef.current) return; // the chat changed meanwhile
+    if (answer?.intent === 'new') {
+      openBrief(text, { answer, fresh: true });
+      return;
+    }
+    // Edit, or no answer: sent straight as an edit. Without an answer the server's own
+    // classifier decides (action null), as before.
+    runGeneration(text, {
+      action: answer ? 'edit' : undefined,
+      estimate: answer ? applyEstimate : genEstimate,
+      clearInput: true,
+    });
   }
 
   // Shows the message, opens (or updates) the BriefCard and fills it from extract-brief.
   // A message sent while the card is open adds to the same brief ("actually it's in Malmö").
-  async function openBrief(text) {
+  // fresh: a new site while another is on screen: start from an empty brief (the old one
+  // is kept, to restore if the user says it was an edit after all).
+  // known: an extract-brief answer already fetched for this text (no second call).
+  async function openBrief(text, { answer: known = null, fresh = false } = {}) {
     setError('');
     setInput('');
     setMessages((prev) => [...prev, { role: 'user', content: text, pending: true }]);
-    const prompt = brief ? `${brief.prompt}\n${text}` : text;
-    setBrief((b) => ({ upfront: [], building: false, ...b, prompt, reading: true }));
+    if (fresh) {
+      optionsBeforeBriefRef.current = optionsRef.current;
+      lastExtractRef.current = null;
+      optionsRef.current = defaultOptions(null);
+      setOptions(optionsRef.current);
+    }
+    const prompt = brief && !fresh ? `${brief.prompt}\n${text}` : text;
+    setBrief((b) => ({
+      upfront: [],
+      building: false,
+      ...(fresh ? {} : b),
+      prompt,
+      reading: !known,
+      fresh: fresh || Boolean(b?.fresh),
+    }));
     const req = ++extractReqRef.current;
-    const answer = await extractBrief(prompt);
+    // Inside the card the text always describes the new site: read it as such.
+    const answer = known ?? await extractBrief(prompt);
     if (req !== extractReqRef.current) return; // chat changed or a newer message was sent
     const merged = mergeExtracted(optionsRef.current, answer, lastExtractRef.current);
     if (answer) lastExtractRef.current = answer;
@@ -297,12 +338,34 @@ export default function Chat() {
     if (!brief || busy) return;
     extractReqRef.current += 1; // a late extract answer must not change what was built
     setBrief((b) => ({ ...b, reading: false, building: true }));
-    const ok = await runGeneration(brief.prompt, { action: 'build', estimate: genEstimate, shown: true });
+    const ok = await runGeneration(brief.prompt, { action: 'build', estimate: rebuildEstimate, shown: true });
     if (ok) {
+      optionsBeforeBriefRef.current = null;
       lastExtractRef.current = null;
       setBrief(null);
     } else {
       // Not enough credits or the build failed: bring the card back to try again.
+      setBrief((b) => (b ? { ...b, building: false } : b));
+    }
+  }
+
+  // "Not a new site": the card was opened for a message that was really an edit of the
+  // site on screen. Restore that site's brief and send the text as an edit.
+  async function applyBriefAsEdit() {
+    if (!brief || busy) return;
+    extractReqRef.current += 1;
+    const restore = optionsBeforeBriefRef.current;
+    if (restore) {
+      optionsRef.current = restore;
+      setOptions(restore);
+    }
+    setBrief((b) => ({ ...b, reading: false, building: true }));
+    const ok = await runGeneration(brief.prompt, { action: 'edit', estimate: applyEstimate, shown: true });
+    if (ok) {
+      optionsBeforeBriefRef.current = null;
+      lastExtractRef.current = null;
+      setBrief(null);
+    } else {
       setBrief((b) => (b ? { ...b, building: false } : b));
     }
   }
@@ -637,8 +700,10 @@ export default function Chat() {
                   onChange={changeOptions}
                   reading={brief.reading}
                   upfront={brief.upfront}
-                  estimate={genEstimate}
+                  estimate={rebuildEstimate}
                   onBuild={buildFromBrief}
+                  onApplyAsEdit={brief.fresh && html ? applyBriefAsEdit : undefined}
+                  editEstimate={applyEstimate}
                   disabled={busy}
                 />
               )}
@@ -653,6 +718,7 @@ export default function Chat() {
                   />
                 )
                 : <TypingIndicator />)}
+              {classifying && <TypingIndicator label="reading" />}
               {limitHit && (
                 <div className="card border-accent p-4 font-mono text-sm">
                   Not enough credits. Balance: {formatCredits(creditBalance)}.{' '}
@@ -722,10 +788,10 @@ export default function Chat() {
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) onSubmit(e);
                 }}
-                disabled={busy}
+                disabled={busy || classifying}
               />
               <div className="flex flex-col gap-2 self-end">
-                <button className="btn-primary whitespace-nowrap" disabled={busy || !input.trim()}>
+                <button className="btn-primary whitespace-nowrap" disabled={busy || classifying || !input.trim()}>
                   {busy ? '…' : 'Send'}
                 </button>
               </div>
@@ -979,10 +1045,10 @@ function GenerationProgress({ mode, step, retrying, done }) {
   );
 }
 
-function TypingIndicator() {
+function TypingIndicator({ label = 'generating' }) {
   return (
     <div className="card p-3 inline-flex items-center gap-2 font-mono text-xs text-muted">
-      <span>generating</span>
+      <span>{label}</span>
       <span className="inline-flex gap-1">
         <Dot delay={0} /><Dot delay={150} /><Dot delay={300} />
       </span>

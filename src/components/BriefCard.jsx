@@ -13,7 +13,12 @@ import {
 // upfront: extra business keys (phone/address/hours) found in the text or the lead,
 // shown with name/type/location instead of under More options.
 // folded: start with the business info as one line ("Name · Type · Place ✎"), for leads.
-export default function BriefCard({ options, onChange, reading, upfront = [], estimate, onBuild, disabled, folded = false }) {
+// onApplyAsEdit: set when a site is on screen and this card was opened for a "new site";
+// offers to send the text as an edit of the current site instead.
+export default function BriefCard({
+  options, onChange, reading, upfront = [], estimate, onBuild, disabled, folded = false,
+  onApplyAsEdit, editEstimate,
+}) {
   const [more, setMore] = useState(false);
   const [businessFolded, setBusinessFolded] = useState(folded);
   const b = options.business ?? {};
@@ -77,7 +82,16 @@ export default function BriefCard({ options, onChange, reading, upfront = [], es
           )}
         </div>
 
-        <div className="flex justify-end">
+        <div className="flex flex-wrap items-center justify-end gap-x-4 gap-y-2">
+          {onApplyAsEdit && (
+            <button
+              type="button"
+              className="font-mono text-xs text-muted hover:text-accent underline underline-offset-2"
+              onClick={onApplyAsEdit}
+            >
+              Not a new site? Apply it as an edit instead · ~{formatCredits(editEstimate)} credits
+            </button>
+          )}
           <button type="button" className="btn-primary whitespace-nowrap" onClick={onBuild}>
             Build · ~{formatCredits(estimate)} credits
           </button>
