@@ -46,3 +46,17 @@ SiteForge: AI website generator for local-business outreach. Generate a site for
 ## Stale docs
 
 `README.md` and `TODO.md` still describe OpenAI (`gpt-4o`) and old per-generation plan limits; the code now uses Anthropic and credits. Trust the code and `supabase/README.md` over them.
+
+## Agent skills
+
+### Issue tracker
+
+Issues live as local markdown files under `.scratch/<feature-slug>/issues/`, not GitHub Issues. The `gh` CLI is installed (`C:\Program Files\GitHub CLI`, may need adding to PATH) and is used for PRs. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+Default five-role vocabulary (`needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`), recorded as a `Status:` line in each issue file. See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context: `GLOSSARY.md` + `docs/adr/` at the repo root (created lazily). See `docs/agents/domain.md`.
