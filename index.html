@@ -2,9 +2,11 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <link rel="icon" type="image/png" sizes="32x32" href="/src/lib/img/siteforge_mark_32.png" />
-    <link rel="icon" type="image/png" sizes="64x64" href="/src/lib/img/siteforge_mark_64.png" />
-    <link rel="apple-touch-icon" sizes="180x180" href="/src/lib/img/siteforge_mark_180.png" />
+    <!-- Stable URLs in public/ (not hashed by Vite) so Google can index the favicon.
+         Google wants a square icon whose size is a multiple of 48 px: favicon-192.png. -->
+    <link rel="icon" href="/favicon.ico" sizes="32x32 64x64" />
+    <link rel="icon" type="image/png" sizes="192x192" href="/favicon-192.png" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>SiteForge — AI websites for local businesses</title>
     <meta name="description" content="Find local businesses without a website, generate one with AI in minutes, and pitch the owner. SiteForge runs the whole outreach loop in one workspace." />
