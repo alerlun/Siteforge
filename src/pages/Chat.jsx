@@ -52,6 +52,8 @@ export default function Chat() {
   const [previewUrl, setPreviewUrl] = useState('');
   const [latestSite, setLatestSite] = useState(null);
   const [busy, setBusy] = useState(false);
+  // Latest generate-site progress ({ mode, step, done }); null when idle.
+  const [progress, setProgress] = useState(null);
   const [limitHit, setLimitHit] = useState(false);
   const [error, setError] = useState('');
   const [saleOpen, setSaleOpen] = useState(false);
@@ -196,6 +198,7 @@ export default function Chat() {
     const history = historyFor(messages);
     setMessages((prev) => [...prev, userMsg]);
     setInput('');
+    setProgress(null);
     setBusy(true);
 
     // Persist the user message immediately (will get a session_id once function returns).
@@ -228,7 +231,22 @@ export default function Chat() {
         sessionId: activeSessionId,
         leadId,
         currentHtml: html || null,
+      }, {
+        // Only the first event carries `mode`; keep it for the later ones.
+        // The server's pct is ignored: the bar shows perceived progress (GenerationProgress).
+        // A `retry` step restarts the build list from `concept` and bumps `attempt`,
+        // which remounts GenerationProgress so its bar starts over.
+        onEvent: (ev) => setProgress((prev) => {
+          const mode = ev.mode ?? prev?.mode;
+          const attempt = prev?.attempt ?? 0;
+          if (ev.step === 'retry') return { mode, step: 'concept', attempt: attempt + 1 };
+          return { mode, step: ev.step, attempt };
+        }),
       });
+
+      // Let the bar rush to 100 % before the site replaces it.
+      setProgress((prev) => (prev ? { ...prev, done: true } : prev));
+      await new Promise((r) => setTimeout(r, 900));
 
       const newSessionId = data.sessionId;
       const site = data.site;
@@ -293,6 +311,7 @@ export default function Chat() {
       }
     } finally {
       setBusy(false);
+      setProgress(null);
     }
   }
 
@@ -412,7 +431,17 @@ export default function Chat() {
               {messages.map((m, i) => (
                 <Message key={i} role={m.role} content={m.content} />
               ))}
-              {busy && <TypingIndicator />}
+              {busy && (progress?.mode === 'build' || progress?.mode === 'edit'
+                ? (
+                  <GenerationProgress
+                    key={progress.attempt}
+                    mode={progress.mode}
+                    step={progress.step}
+                    retrying={progress.attempt > 0}
+                    done={Boolean(progress.done)}
+                  />
+                )
+                : <TypingIndicator />)}
               {limitHit && (
                 <div className="card border-accent p-4 font-mono text-sm">
                   Not enough credits. Balance: {formatCredits(creditBalance)}.{' '}
@@ -593,6 +622,96 @@ function Message({ role, content }) {
       <div className={`max-w-[85%] card p-3 font-mono text-sm whitespace-pre-wrap ${isUser ? 'border-accent' : ''}`}>
         <div className={`label mb-1 ${isUser ? 'text-accent' : ''}`}>{isUser ? 'you' : 'siteforge'}</div>
         <div>{content}</div>
+      </div>
+    </div>
+  );
+}
+
+// Step ids come from generate-site; the wording lives here. `rushTo` marks the steps
+// near the end: the bar then hurries to at least that percentage.
+const STEPS_BY_MODE = {
+  build: [
+    { id: 'brief', label: 'Reading the brief' },
+    { id: 'concept', label: 'Sketching the concept' },
+    { id: 'styles', label: 'Choosing colors & typography' },
+    { id: 'nav', label: 'Building the navigation' },
+    { id: 'layout', label: 'Starting on the layout' },
+    { id: 'copy', label: 'Writing the copy' },
+    { id: 'footer', label: 'Adding the footer', rushTo: 88 },
+    { id: 'final', label: 'Doing the final touches', rushTo: 96 },
+  ],
+  edit: [
+    { id: 'edit_read', label: 'Reading your request' },
+    { id: 'edit_apply', label: 'Applying changes' },
+    { id: 'edit_check', label: 'Checking the result', rushTo: 96 },
+  ],
+};
+
+// Perceived progress, not real progress: the bar runs fast at first, slows down through
+// the long middle, then rushes to the end once the build nears completion. It only reads
+// the real step to know when the end is close.
+//   0–8 s:  0 → 35 % (ease-out, feels instant)
+//   after:  creeps towards 87 % and never stops moving (exponential approach)
+//   steps with rushTo (footer 88 %, final touches 96 %, edit check 96 %); done: 100 %
+function perceivedBase(seconds) {
+  if (seconds < 8) {
+    const t = seconds / 8;
+    return 35 * (1 - (1 - t) * (1 - t));
+  }
+  return 35 + 52 * (1 - Math.exp(-(seconds - 8) / 45));
+}
+
+function usePerceivedProgress(rushTo, done) {
+  const startRef = useRef(performance.now());
+  const [pct, setPct] = useState(0);
+  useEffect(() => {
+    const id = setInterval(() => {
+      const base = perceivedBase((performance.now() - startRef.current) / 1000);
+      let target = base;
+      let rush = false;
+      if (done) { target = 100; rush = true; }
+      else if (rushTo) { target = Math.max(base, rushTo); rush = true; }
+      // Rushing closes 25 % of the gap per tick (~1 s to arrive); otherwise follow the curve.
+      setPct((prev) => (target <= prev ? prev : rush ? prev + (target - prev) * 0.25 : target));
+    }, 100);
+    return () => clearInterval(id);
+  }, [rushTo, done]);
+  return pct;
+}
+
+function GenerationProgress({ mode, step, retrying, done }) {
+  const steps = STEPS_BY_MODE[mode] ?? STEPS_BY_MODE.build;
+  const stepIdx = Math.max(0, steps.findIndex((s) => s.id === step));
+  const current = done ? steps.length : stepIdx;
+  const pct = usePerceivedProgress(steps[stepIdx]?.rushTo, done);
+  return (
+    <div className="card p-4 font-mono text-xs w-full max-w-sm" role="status" aria-live="polite">
+      {retrying && (
+        <p className="mb-2 text-accent">Fixing a hiccup — rebuilding</p>
+      )}
+      <ul className="space-y-1.5">
+        {steps.map((s, i) => {
+          const state = i < current ? 'done' : i === current ? 'current' : 'todo';
+          return (
+            <li
+              key={s.id}
+              className={`flex items-center gap-2 transition-all duration-1000 ease-out ${
+                state === 'done' ? 'text-text' : state === 'current' ? 'text-accent' : 'text-muted opacity-50'
+              }`}
+            >
+              <span className="w-3 text-center" aria-hidden="true">
+                {state === 'done' ? '✓' : state === 'current'
+                  ? <span className="inline-block w-1.5 h-1.5 bg-accent" style={{ animation: 'pulse 2.4s ease-in-out infinite' }} />
+                  : '·'}
+              </span>
+              <span>{s.label}</span>
+            </li>
+          );
+        })}
+      </ul>
+      <div className="mt-3 h-0.5 bg-border overflow-hidden" aria-hidden="true">
+        {/* Short linear transition only smooths the 100 ms ticks; the curve sets the pace. */}
+        <div className="h-full bg-accent transition-[width] duration-200 ease-linear" style={{ width: `${pct}%` }} />
       </div>
     </div>
   );
