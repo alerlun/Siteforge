@@ -660,7 +660,7 @@ Deno.serve(async (req) => {
         }
         if (!resolvedSessionId) {
           const title = (businessName ?? prompt).toString().slice(0, 60);
-          const { data: created } = await supabase.from('chat_sessions').insert({ user_id: user.id, title, lead_id: leadId ?? null }).select('id').single();
+          const { data: created } = await supabase.from('chat_sessions').insert({ user_id: user.id, title, lead_id: leadId ?? null, options: options ?? null }).select('id').single();
           resolvedSessionId = created?.id ?? null;
         } else {
           await supabase.from('chat_sessions').update({ updated_at: new Date().toISOString() }).eq('id', resolvedSessionId);

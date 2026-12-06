@@ -7,7 +7,7 @@ import { downloadHtml } from '../lib/utils.js';
 import { estimateCredits, formatCredits, formatCreditsShort, MONTHLY_ALLOWANCE } from '../lib/credits.js';
 import SaleModal from '../components/SaleModal.jsx';
 import SessionsPanel from '../components/SessionsPanel.jsx';
-import OptionsPanel, { businessFromMeta, defaultOptions, optionsPayload } from '../components/OptionsPanel.jsx';
+import OptionsPanel, { defaultOptions, optionsFromSaved, optionsPayload } from '../components/OptionsPanel.jsx';
 
 // generate-site accepts at most 40 history messages of up to 4000 chars each
 // (_shared/validation.ts); longer chats send only the most recent ones.
@@ -138,36 +138,69 @@ export default function Chat() {
   }, [messages, busy]);
 
   async function selectSession(id) {
+    selectingRef.current = id;
+    clearTimeout(optionsSaveTimer.current);
+    const sessionLeadId = sessions.find((s) => s.id === id)?.lead_id ?? null;
     setActiveSessionId(id);
-    setLeadId(sessions.find((s) => s.id === id)?.lead_id ?? null);
+    setLeadId(sessionLeadId);
     setMessages([]);
     setHtml('');
     setLatestSite(null);
     setError('');
     setLimitHit(false);
+    // Start from defaults so one chat's options never show up in another; a lead's own
+    // chat starts from the lead's details.
+    setOptions(defaultOptions(sessionLeadId && sessionLeadId === initialLeadId ? initialMeta : null));
     if (!id) return;
-    const [{ data: msgs }, { data: sites }] = await Promise.all([
+    const [{ data: msgs }, { data: sites }, { data: sessionRow }] = await Promise.all([
       supabase.from('chat_messages').select('*').eq('session_id', id).order('created_at'),
       supabase.from('generated_sites').select('*').eq('session_id', id).order('created_at', { ascending: false }).limit(1),
+      supabase.from('chat_sessions').select('options').eq('id', id).maybeSingle(),
     ]);
+    // Another chat was picked while this one loaded.
+    if (selectingRef.current !== id) return;
     setMessages(
       (msgs ?? []).map((m) => ({ role: m.role, content: m.content, siteId: m.site_id })),
     );
-    if (sites && sites.length) {
-      setLatestSite(sites[0]);
-      setHtml(sites[0].html_output ?? '');
-      setOptions((prev) => ({
-        ...prev,
-        business: businessFromMeta({
-          businessName: sites[0].business_name,
-          businessType: sites[0].business_type,
-          clientLocation: sites[0].client_location,
-        }),
+    const site = sites?.[0];
+    if (site) {
+      setLatestSite(site);
+      setHtml(site.html_output ?? '');
+    }
+    if (sessionRow?.options) {
+      setOptions(optionsFromSaved(sessionRow.options));
+    } else if (site) {
+      // Chats from before options were saved: fall back to the site's business fields.
+      setOptions(defaultOptions({
+        businessName: site.business_name,
+        businessType: site.business_type,
+        clientLocation: site.client_location,
       }));
     }
   }
 
+  // Panel changes are saved to the chat (debounced). The chat id is captured at change
+  // time, so a save can never land on a chat opened afterwards. A chat that does not
+  // exist yet gets its options from generate-site when it is created.
+  const optionsSaveTimer = useRef(null);
+  const selectingRef = useRef(null);
+  function changeOptions(next) {
+    setOptions(next);
+    const sid = activeSessionId;
+    if (!sid) return;
+    clearTimeout(optionsSaveTimer.current);
+    optionsSaveTimer.current = setTimeout(async () => {
+      const { error: saveErr } = await supabase
+        .from('chat_sessions')
+        .update({ options: optionsPayload(next) })
+        .eq('id', sid);
+      if (saveErr) console.error('[chat] options not saved', saveErr);
+    }, 800);
+  }
+
   function newSession() {
+    selectingRef.current = null;
+    clearTimeout(optionsSaveTimer.current);
     setActiveSessionId(null);
     setLeadId(null);
     setMessages([]);
@@ -497,7 +530,7 @@ export default function Chat() {
                 </button>
                 {optionsOpen && (
                   <div className="px-4 pb-3 max-h-[40vh] overflow-y-auto">
-                    <OptionsPanel options={options} onChange={setOptions} disabled={busy} />
+                    <OptionsPanel options={options} onChange={changeOptions} disabled={busy} />
                   </div>
                 )}
               </div>
@@ -625,7 +658,7 @@ export default function Chat() {
                 Done
               </button>
             </div>
-            <OptionsPanel options={options} onChange={setOptions} disabled={busy} />
+            <OptionsPanel options={options} onChange={changeOptions} disabled={busy} />
           </div>
         </div>
       )}

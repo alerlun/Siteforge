@@ -33,6 +33,23 @@ export function defaultOptions(meta) {
   return { business: businessFromMeta(meta), styleId: null, brandColor: null, tone: null, sections: [], language: null };
 }
 
+// chat_sessions.options (saved optionsPayload) → full panel state. Unknown or missing
+// fields fall back to the defaults.
+export function optionsFromSaved(saved) {
+  const base = defaultOptions(null);
+  if (!saved || typeof saved !== 'object') return base;
+  return {
+    ...base,
+    business: { ...base.business, ...(saved.business ?? {}) },
+    // Ids no longer offered are dropped, so an old chat never sends an invalid option.
+    styleId: STYLE_PRESETS.some((p) => p.id === saved.styleId) ? saved.styleId : null,
+    brandColor: /^#[0-9a-f]{6}$/i.test(saved.brandColor ?? '') ? saved.brandColor : null,
+    tone: TONES.some((t) => t.id === saved.tone) ? saved.tone : null,
+    sections: Array.isArray(saved.sections) ? saved.sections.filter((id) => SECTIONS.some((x) => x.id === id)) : [],
+    language: LANGUAGES.some((l) => l.code === saved.language) ? saved.language : null,
+  };
+}
+
 // Only the filled-in fields, trimmed; null when nothing is set.
 export function compactBusiness(business) {
   const out = {};
