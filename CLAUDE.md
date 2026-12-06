@@ -35,17 +35,13 @@ SiteForge: AI website generator for local-business outreach. Generate a site for
 
 **AI**: `generate-site` and `edit-element` call the Anthropic API (`ANTHROPIC_MODEL`, a Haiku model for classification). The system prompt in `generate-site/index.ts` locks design families (Editorial Boutique / Brutalist / Gradient Mesh) and takes a `style` + creative seed. Output is HTML rendered in sandboxed iframes (CSP `frame-src 'self' blob:`). The Editor page does element-level edits through `edit-element`.
 
-**Credits system**: usage is metered in credits, not generation counts. Cost = `(input_tokens*inRate + output_tokens*outRate) * margin`. Rates and monthly allowances (free/pro) live in **two places that must be kept in sync**: the DB `config` table and `src/lib/credits.js` (client-side estimates for pre-flight checks). Server deducts through the `deduct_credits` RPC and records in `credit_ledger`; monthly reset via `reset_monthly_counters()` (pg_cron). Note `_shared/auth.ts` `PLAN_LIMITS` and the README plan table are legacy generation/lead counts.
+**Credits system**: usage is metered in credits, not generation counts. Cost = `(input_tokens*inRate + output_tokens*outRate) * margin`. Rates and monthly allowances (free/pro) live in **two places that must be kept in sync**: the DB `config` table and `src/lib/credits.js` (client-side estimates for pre-flight checks). Server deducts through the `deduct_credits` RPC and records in `credit_ledger`; monthly reset via `reset_monthly_counters()` (pg_cron). `_shared/auth.ts` `PLAN_LIMITS`: `leads` is the live monthly lead quota (`scrape-leads`); `generations` is legacy.
 
 **Stripe mode** is runtime-selected by the `stripe_mode` row in the `config` table (`test`|`live`); `_shared/stripe.ts` picks `*_TEST` / `*_LIVE` secrets accordingly (live has no fallback). `scripts/stripe-switch.js` flips the local `.env` and the DB row together.
 
 **Referrals**: `claim-referral`, `generate-referral-code`, `referral-stats` functions + `referral_activations` table + `process_referrals()` and `handle_new_user()` in `schema.sql` (baseline; later changes in `supabase/migrations/`); client side in `src/lib/referral.js` (pending code is stored client-side until signup completes). Design docs in `docs/superpowers/specs/` and plans in `docs/superpowers/plans/`.
 
 **Env**: `VITE_*` vars are public and bundled; everything else is server-only and lives in Supabase secrets. `.env`, `.env.test`, `.env.live` are gitignored; `.env.example` is the reference list. `SECURITY_AUDIT.md` documents the hardening pass and `supabase/README.md` lists required dashboard settings (auth rate limits, redirect URLs).
-
-## Stale docs
-
-`README.md` and `TODO.md` still describe OpenAI (`gpt-4o`) and old per-generation plan limits; the code now uses Anthropic and credits. Trust the code and `supabase/README.md` over them.
 
 ## Agent skills
 

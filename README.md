@@ -1,8 +1,8 @@
 # SiteForge
 
-Generate websites for local businesses, scrape leads, track sales — in one workspace.
+Find local businesses without a website, generate one with AI, pitch the owner and track the sale, all in one workspace. Live at https://siteforge.one.
 
-Stack: React + Vite, Tailwind, Supabase (auth + Postgres + Edge Functions), Stripe, OpenAI (`gpt-4o`), Google Places.
+Stack: React 18 + Vite + Tailwind (Vercel), Supabase (Postgres + RLS, Auth, Storage, Deno Edge Functions), Anthropic Claude, Stripe, Google Places.
 
 ---
 
@@ -10,193 +10,119 @@ Stack: React + Vite, Tailwind, Supabase (auth + Postgres + Edge Functions), Stri
 
 ```bash
 npm install
-cp .env.example .env   # fill in values (see below)
-npm run dev
+cp .env.example .env   # fill in values, see .env.example
+npm run dev            # http://localhost:5173
+npm run build          # production build to dist/
 ```
 
-Open http://localhost:5173.
+There is no test runner or linter: verify with `npm run build` and in the browser.
 
 ---
 
 ## Accounts you need
 
-1. **Supabase** — supabase.com — create a project. Save Project URL, anon key, service_role key (Settings → API).
-2. **OpenAI** — platform.openai.com — generate an API key. Load credits. Default model is `gpt-4o` (override with `OPENAI_MODEL`).
-3. **Google Cloud** — console.cloud.google.com — enable **Places API** and **Maps JavaScript API**, create an API key.
-4. **Stripe** — dashboard.stripe.com — grab test + live publishable/secret keys. Create a Product `SiteForge Pro` priced at $19.99/mo recurring; save the Price ID (starts with `price_`).
-5. **Vercel** (optional) — vercel.com — for deploying the Vite frontend.
+1. **Supabase**: a project; Project URL, anon key and service_role key (Settings → API).
+2. **Anthropic**: an API key (console.anthropic.com).
+3. **Google Cloud**: an API key with the **Places API** enabled (lead scraping).
+4. **Stripe**: test and live keys, and a recurring Product *SiteForge Pro* (price ID `price_…`) in each mode.
+5. **Vercel**: hosts the frontend.
 
 ---
 
-## Environment files
+## Environment
 
-Three files live in the repo root:
+`.env.example` lists every variable with comments. `VITE_*` variables are public and bundled into the client; everything else is server-only and lives in Supabase secrets (Edge Functions) or Vercel env. `.env`, `.env.test` and `.env.live` are gitignored.
 
-| File        | Purpose                                                     |
-| ----------- | ----------------------------------------------------------- |
-| `.env`      | Active env — what the app reads                             |
-| `.env.test` | Stripe test keys (used by `npm run stripe:test`)            |
-| `.env.live` | Stripe live keys (used by `npm run stripe:live`)            |
+Edge Function secrets (`supabase secrets set NAME=value`):
 
-`.env` keys:
+| Secret | Used by |
+| --- | --- |
+| `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL` (default `claude-sonnet-4-6`), `ANTHROPIC_CLASSIFY_MODEL` (default Haiku) | `generate-site`, `edit-element`, `extract-brief` |
+| `GOOGLE_PLACES_API_KEY` | `scrape-leads` |
+| `STRIPE_SECRET_KEY_TEST/_LIVE`, `STRIPE_PRO_PRICE_ID_TEST/_LIVE`, `STRIPE_WEBHOOK_SECRET_TEST/_LIVE` | Stripe functions |
+| `APP_URL`, `ALLOWED_ORIGINS` | redirects and CORS |
 
-```
-VITE_SUPABASE_URL=
-VITE_SUPABASE_ANON_KEY=
-SUPABASE_SERVICE_ROLE_KEY=
-OPENAI_API_KEY=
-OPENAI_MODEL=gpt-4o
-GOOGLE_PLACES_API_KEY=
-VITE_STRIPE_PUBLISHABLE_KEY=
-STRIPE_SECRET_KEY=
-STRIPE_WEBHOOK_SECRET=
-STRIPE_PRO_PRICE_ID=
-```
+`supabase/README.md` lists the full secret set and the dashboard settings (auth rate limits, redirect URLs, captcha).
 
-`.env.test` / `.env.live` only carry the Stripe-mode-specific four:
+### Stripe mode
 
-```
-VITE_STRIPE_PUBLISHABLE_KEY=
-STRIPE_SECRET_KEY=
-STRIPE_WEBHOOK_SECRET=
-STRIPE_PRO_PRICE_ID=
-```
-
-### Switching Stripe modes
+The active mode is the `stripe_mode` row (`test` | `live`) in the `config` table; `_shared/stripe.ts` picks the `*_TEST` or `*_LIVE` secrets from it (live has no fallback).
 
 ```bash
-npm run stripe:test    # writes .env.test values into .env, syncs Supabase config table
+npm run stripe:test    # copy .env.test Stripe keys into .env and set stripe_mode=test
 npm run stripe:live    # same with .env.live
 ```
-
-The script (`scripts/stripe-switch.js`):
-1. Overwrites the four Stripe keys in `.env` from the chosen file.
-2. Upserts `stripe_mode`, `stripe_publishable_key`, and `stripe_webhook_secret` rows in the Supabase `config` table via the REST API using `SUPABASE_SERVICE_ROLE_KEY`.
-3. Logs `✓ Switched to TEST mode` / `✓ Switched to LIVE mode`.
-
-After switching, restart `npm run dev` (or redeploy in production) so Vite picks up the new keys.
 
 ---
 
 ## Database
 
-Open Supabase SQL editor and run `supabase/schema.sql`. It creates `profiles`, `generated_sites`, `leads`, `config`, enables RLS, seeds config, installs an auth trigger that auto-creates a profile on signup, and (if `pg_cron` is enabled) schedules a monthly counter reset.
-
-**Migration**: re-running `schema.sql` is idempotent — safe at any time. New tables (`chat_sessions`, `chat_messages`) and the `generated_sites.session_id` column are added with `if not exists`.
-
-To re-seed config manually:
-
-```sql
-insert into config (key, value) values
-  ('stripe_mode', 'test'),
-  ('stripe_publishable_key', ''),
-  ('stripe_webhook_secret', '')
-on conflict (key) do nothing;
-```
+The schema is `supabase/schema.sql` (a frozen baseline as of 2026-10-07, never edited) plus every file in `supabase/migrations/`, applied in order. A change is a new migration file `supabase/migrations/<YYYYMMDDHHMMSS>_<name>.sql`, applied with `supabase db push` or the SQL editor.
 
 ---
 
-## Google OAuth setup
+## Google sign-in (OAuth)
 
-Required for "Continue with Google" sign-in. Without these steps you get `Error 400: redirect_uri_mismatch`.
+Without these steps "Continue with Google" fails with `Error 400: redirect_uri_mismatch`.
 
-1. **Google Cloud Console** → APIs & Services → **Credentials** → create or open the OAuth 2.0 Web client.
-2. **Authorized JavaScript origins**:
-   ```
-   https://<project-ref>.supabase.co
-   http://localhost:5173
-   https://<your-vercel-domain>.vercel.app
-   ```
-3. **Authorized redirect URIs**:
-   ```
-   https://<project-ref>.supabase.co/auth/v1/callback
-   ```
-4. **OAuth consent screen** → External → fill app name + support email → publish (or add test users).
-5. **Supabase** → Authentication → Providers → **Google** → enable, paste Client ID + Client Secret, save.
+1. **Google Cloud Console** → APIs & Services → **Credentials** → the OAuth 2.0 Web client.
+2. **Authorized JavaScript origins**: `https://<PROJECT_REF>.supabase.co`, `https://siteforge.one`, `http://localhost:5173`.
+3. **Authorized redirect URIs**: `https://<PROJECT_REF>.supabase.co/auth/v1/callback`.
+4. **OAuth consent screen**: External, app name and support email, published.
+5. **Supabase** → Authentication → Providers → **Google**: enable, paste the Client ID and Client Secret.
 
 ---
 
-## Deploy Edge Functions
+## Edge Functions
 
 ```bash
-npm install -g supabase
-supabase login
-supabase link --project-ref <YOUR_PROJECT_REF>
-
-supabase functions deploy generate-site
-supabase functions deploy scrape-leads
-supabase functions deploy create-checkout
-supabase functions deploy create-portal
-supabase functions deploy stripe-webhook
+npx supabase login
+npx supabase link --project-ref <PROJECT_REF>
+npx supabase functions deploy <name>
 ```
 
-Set the Edge Function secrets:
+| Function | What it does |
+| --- | --- |
+| `generate-site` | Builds and edits sites with Claude (streams progress as SSE) |
+| `extract-brief` | Reads business info and intent out of the first chat message |
+| `edit-element` | Edits one selected element in the Editor |
+| `scrape-leads` | Finds businesses through Google Places |
+| `create-checkout`, `create-portal`, `stripe-webhook` | Stripe subscription |
+| `claim-referral`, `generate-referral-code`, `referral-stats` | Referrals |
+| `delete-account` | Deletes the user, their data and uploaded images |
 
-```bash
-supabase secrets set OPENAI_API_KEY=...
-supabase secrets set OPENAI_MODEL=gpt-4o
-supabase secrets set GOOGLE_PLACES_API_KEY=...
-supabase secrets set STRIPE_SECRET_KEY=...
-supabase secrets set STRIPE_WEBHOOK_SECRET=...      # placeholder, overwritten in next step
-supabase secrets set STRIPE_PRO_PRICE_ID=...
-supabase secrets set SUPABASE_SERVICE_ROLE_KEY=...
-```
+All functions require a signed-in user except `stripe-webhook`, which has `verify_jwt = false` in `supabase/config.toml` and verifies the Stripe signature itself.
 
-`supabase/config.toml` already disables JWT verification on `stripe-webhook` (Stripe doesn't send a JWT). Other functions require an authenticated user.
+### Stripe webhook
 
----
-
-## Stripe webhook setup
-
-1. In Stripe Dashboard → Developers → Webhooks → **Add endpoint**.
-2. URL: `https://<PROJECT_REF>.functions.supabase.co/stripe-webhook`
-3. Events: `checkout.session.completed`, `customer.subscription.deleted`.
-4. Copy the **Signing secret** (`whsec_...`).
-5. Update both places:
-   ```bash
-   supabase secrets set STRIPE_WEBHOOK_SECRET=whsec_...
-   ```
-   ```sql
-   update config set value = 'whsec_...' where key = 'stripe_webhook_secret';
-   ```
-6. Repeat for live mode when you go live.
+Endpoint `https://<PROJECT_REF>.functions.supabase.co/stripe-webhook`, one per Stripe mode, with the events `checkout.session.completed`, `checkout.session.async_payment_succeeded`, `invoice.paid` and `customer.subscription.deleted`. Put each signing secret in `STRIPE_WEBHOOK_SECRET_TEST` / `_LIVE`.
 
 ---
 
-## Deploy frontend (Vercel)
+## Plans and credits
 
-1. Push the repo to GitHub.
-2. Import into Vercel — framework auto-detected (Vite).
-3. Add env vars (same names as `.env`), then deploy.
-4. After deploying, register the Stripe webhook (above) using the Supabase Functions URL — **not** the Vercel URL. The frontend never sees Stripe webhooks.
+AI usage is metered in **credits**: `(input_tokens × inRate + output_tokens × outRate) × margin`. Rates and monthly allowances live in the `config` table and in `src/lib/credits.js` (client-side estimates); keep the two in sync. Allowances reset monthly through `pg_cron`.
 
----
+| | Free | Pro ($29.99/mo) |
+| --- | --- | --- |
+| Credits / month | 68k | 680k |
+| Leads / month | 10 | 100 |
+| Lead export to CSV | no | yes |
 
-## Plan limits
+Lead limits are `PLAN_LIMITS` in `supabase/functions/_shared/auth.ts`.
 
-| Feature                 | Free        | Pro ($19.99/mo)  |
-| ----------------------- | ----------- | ----------------- |
-| Website generations / mo| 3           | 10                |
-| Leads / mo              | 100         | 1,000             |
-| Full-screen preview     | yes         | yes               |
-| Download HTML           | yes         | yes               |
-| Lead export CSV         | —           | yes               |
-
-Limits are enforced server-side inside Edge Functions (`generate-site`, `scrape-leads`). Counters reset on the first of each month via the `pg_cron` job created in `schema.sql`.
-
----
-
-## Stripe test cards
-
-`4242 4242 4242 4242` — any future expiry, any 3-digit CVC.
+Stripe test card: `4242 4242 4242 4242`, any future expiry, any CVC.
 
 ---
 
 ## Project layout
 
 ```
-src/                  React app (Vite + Tailwind)
-supabase/schema.sql   DB schema + RLS + triggers + cron
-supabase/functions/   Deno Edge Functions
-scripts/stripe-switch.js   Stripe mode toggle CLI
+src/                      React app (routes in src/App.jsx)
+public/                   robots.txt, sitemap.xml, favicons, og.png
+supabase/functions/       Deno Edge Functions (_shared/ holds auth, rate limits, validation, Stripe)
+supabase/schema.sql       frozen baseline schema
+supabase/migrations/      every schema change since the baseline
+scripts/stripe-switch.js  Stripe mode switch
+docs/                     specs, plans and agent docs
 ```
