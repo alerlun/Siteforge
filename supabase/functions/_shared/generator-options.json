@@ -1,0 +1,30 @@
+{
+  "tones": [
+    { "id": "professional", "label": "Professional" },
+    { "id": "friendly", "label": "Friendly" },
+    { "id": "luxurious", "label": "Luxurious" },
+    { "id": "playful", "label": "Playful" }
+  ],
+  "sections": [
+    { "id": "pricing", "label": "Pricing" },
+    { "id": "faq", "label": "FAQ" },
+    { "id": "gallery", "label": "Gallery" },
+    { "id": "hours", "label": "Opening hours" },
+    { "id": "contact", "label": "Contact form" },
+    { "id": "map", "label": "Map" }
+  ],
+  "languages": [
+    { "code": "en", "name": "English", "nativeName": "English" },
+    { "code": "sv", "name": "Swedish", "nativeName": "Svenska" },
+    { "code": "no", "name": "Norwegian", "nativeName": "Norsk" },
+    { "code": "da", "name": "Danish", "nativeName": "Dansk" },
+    { "code": "fi", "name": "Finnish", "nativeName": "Suomi" },
+    { "code": "de", "name": "German", "nativeName": "Deutsch" },
+    { "code": "fr", "name": "French", "nativeName": "Français" },
+    { "code": "es", "name": "Spanish", "nativeName": "Español" },
+    { "code": "it", "name": "Italian", "nativeName": "Italiano" },
+    { "code": "pt", "name": "Portuguese", "nativeName": "Português" },
+    { "code": "nl", "name": "Dutch", "nativeName": "Nederlands" },
+    { "code": "pl", "name": "Polish", "nativeName": "Polski" }
+  ]
+}

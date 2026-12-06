@@ -1,9 +1,40 @@
 import { z } from 'https://esm.sh/zod@3.23.8';
+import { STYLE_PRESETS } from './style-presets.ts';
+import { LANGUAGE_CODES, SECTION_IDS, TONE_IDS } from './generator-options.ts';
+
+const STYLE_PRESET_IDS = new Set(STYLE_PRESETS.map((p) => p.id));
 
 const trimmedString = (max: number) => z.string().trim().max(max);
 
+// Optional generation options from the chat's Options panel. Every field is optional;
+// an empty object means "behave as before".
+export const generateOptionsSchema = z.object({
+  business: z.object({
+    name: trimmedString(120).optional().nullable(),
+    type: trimmedString(80).optional().nullable(),
+    location: trimmedString(120).optional().nullable(),
+    phone: trimmedString(40).optional().nullable(),
+    address: trimmedString(200).optional().nullable(),
+    hours: trimmedString(300).optional().nullable(),
+  }).optional().nullable(),
+  // A preset id from style-presets.json; null/absent = random pick.
+  styleId: z.string().refine((id) => STYLE_PRESET_IDS.has(id), 'unknown style').optional().nullable(),
+  // Replaces the preset's accent colour.
+  brandColor: z.string().regex(/^#[0-9a-f]{6}$/i).optional().nullable(),
+  tone: z.enum(TONE_IDS).optional().nullable(),
+  // Extra sections on top of the base ones (hero, trust, services, testimonial, CTA, footer).
+  sections: z.array(z.enum(SECTION_IDS)).max(SECTION_IDS.length).optional().nullable(),
+  // Language code; null/absent = detect from location/name/prompt.
+  language: z.enum(LANGUAGE_CODES).optional().nullable(),
+});
+export type GenerateOptions = z.infer<typeof generateOptionsSchema>;
+
 export const generateSiteSchema = z.object({
   prompt: z.string().trim().min(1).max(4000),
+  options: generateOptionsSchema.optional().nullable(),
+  // Set by the Options panel's buttons: 'build' = Rebuild, 'edit' = Apply changes.
+  // Absent = the server classifies the message (edit vs new build) as before.
+  action: z.enum(['edit', 'build']).optional().nullable(),
   businessName: trimmedString(120).optional().nullable(),
   businessType: trimmedString(80).optional().nullable(),
   clientLocation: trimmedString(120).optional().nullable(),
@@ -23,6 +54,40 @@ export const generateSiteSchema = z.object({
     .nullable(),
 });
 export type GenerateSiteInput = z.infer<typeof generateSiteSchema>;
+
+// extract-brief: one chat message to read; hasSite = a site is already on screen.
+export const extractBriefSchema = z.object({
+  prompt: z.string().trim().min(1).max(4000),
+  hasSite: z.boolean().optional().default(false),
+});
+export type ExtractBriefInput = z.infer<typeof extractBriefSchema>;
+
+// What Haiku is allowed to return. Never fails: a missing, empty or wrong value becomes
+// null (or intent 'new'), and an over-long string is cut, so one bad field keeps the rest.
+const briefField = (max: number) =>
+  z.preprocess(
+    (v) => (typeof v === 'string' && v.trim() ? v.trim().slice(0, max) : null),
+    z.string().nullable(),
+  );
+export const briefAnswerSchema = z.object({
+  intent: z.enum(['new', 'edit']).catch('new'),
+  business: z.preprocess(
+    (v) => (v && typeof v === 'object' ? v : {}),
+    z.object({
+      name: briefField(120),
+      type: briefField(80),
+      location: briefField(120),
+      phone: briefField(40),
+      address: briefField(200),
+      hours: briefField(300),
+    }),
+  ),
+  language: z.preprocess(
+    (v) => (typeof v === 'string' && (LANGUAGE_CODES as string[]).includes(v) ? v : null),
+    z.string().nullable(),
+  ),
+});
+export type BriefAnswer = z.infer<typeof briefAnswerSchema>;
 
 export const scrapeLeadsSchema = z.object({
   businessType: z.string().trim().min(1).max(80),

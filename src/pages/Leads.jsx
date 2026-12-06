@@ -169,9 +169,13 @@ export default function Leads() {
       state: {
         prompt: parts,
         leadId: lead.id,
+        // Pre-fills the chat's Options panel (business info).
         meta: {
           businessName: lead.business_name,
+          businessType: lead.business_type,
           clientLocation: lead.address,
+          phone: lead.phone,
+          address: lead.address,
         },
       },
     });

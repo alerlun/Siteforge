@@ -19,6 +19,8 @@ interface LimitConfig {
 
 export const limiters = {
   generate: { limit: 10, windowSeconds: 60, prefix: 'gen' },
+  // extract-brief: one cheap Haiku call per chat message, free for the user.
+  brief: { limit: 30, windowSeconds: 60, prefix: 'brief' },
   scrape: { limit: 20, windowSeconds: 60, prefix: 'scrape' },
   checkout: { limit: 10, windowSeconds: 60, prefix: 'checkout' },
   portal: { limit: 10, windowSeconds: 60, prefix: 'portal' },
@@ -40,7 +42,7 @@ export async function enforce(name: LimiterName, key: string): Promise<Response 
   const fullKey = `${cfg.prefix}:${key}`;
 
   let allowed = true;
-  let remaining = cfg.limit;
+  let remaining: number = cfg.limit;
   let resetAt = Date.now() + cfg.windowSeconds * 1000;
 
   try {

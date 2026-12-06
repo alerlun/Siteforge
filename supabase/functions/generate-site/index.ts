@@ -3,9 +3,11 @@
 import { corsHeaders } from '../_shared/cors.ts';
 import { adminClient, getUser, PLAN_LIMITS } from '../_shared/auth.ts';
 import { readBoundedJson, errorResponse, fromHttpError, clientIp } from '../_shared/guards.ts';
-import { generateSiteSchema } from '../_shared/validation.ts';
+import { generateSiteSchema, type GenerateOptions } from '../_shared/validation.ts';
 import { enforce } from '../_shared/ratelimit.ts';
 import { checkReferralActivation } from '../_shared/referral.ts';
+import { STYLE_PRESETS } from '../_shared/style-presets.ts';
+import { LANGUAGES, type LangInfo } from '../_shared/generator-options.ts';
 
 const MAX_BODY_BYTES = 640 * 1024; // currentHtml can be large in edit mode
 
@@ -106,8 +108,7 @@ function addUsage(total: TokenUsage, u: TokenUsage): void {
 // LANGUAGE DETECTION
 // ─────────────────────────────────────────────────────────────────────────────
 
-interface LangInfo { code: string; name: string; nativeName: string; }
-
+// The returned names match _shared/generator-options.json (the Options panel's list).
 function detectLanguage(location: string, businessName: string, prompt: string): LangInfo {
   const t = `${location} ${businessName} ${prompt}`.toLowerCase();
   if (/\b(sweden|sverige|stockholm|göteborg|gothenburg|malmö|karlstad|uppsala|linköping|västerås|örebro|helsingborg|norrköping|jönköping|umeå|lund|borås|sundsvall|gävle|eskilstuna|södertälje|huddinge|nacka|täby|solna|sundbyberg|kista|järfälla|lidingö|botkyrka|haninge|sollentuna|tyresö|upplands|sigtuna|vallentuna|norrtälje|nyköping|värnamo|skövde|trollhättan|halmstad|kalmar|växjö|kristianstad|falun|borlänge|östersund|luleå|gällivare|kiruna)\b/.test(t)) return { code: 'sv', name: 'Swedish', nativeName: 'Svenska' };
@@ -131,116 +132,8 @@ function detectLanguage(location: string, businessName: string, prompt: string):
 // STYLE PRESETS — injected randomly so every generation has a distinct aesthetic
 // ─────────────────────────────────────────────────────────────────────────────
 
-const STYLE_PRESETS = [
-  {
-    name: 'Dark Luxury',
-    palette: 'Near-black bg (#111), off-white text (#f5f5f0), warm gold accent (#c9a84c).',
-    typography: 'Cormorant Garamond display + DM Sans body. Hero: clamp(3rem,6vw,5rem) weight 300.',
-    layout: 'Full-bleed dark hero, editorial centered type, generous section padding, thin horizontal rules.',
-  },
-  {
-    name: 'Light Editorial',
-    palette: 'Warm cream bg (#fafaf7), near-black text (#1a1a1a), one muted accent (sage #7a9e7e or dusty rose #c4857a).',
-    typography: 'Playfair Display + Inter. Section labels in small-caps with letter-spacing.',
-    layout: 'Magazine asymmetric grid. Pull-quote testimonials. Services in refined grid. Strong negative space.',
-  },
-  {
-    name: 'Scandinavian Minimal',
-    palette: 'White or light gray bg (#f8f8f8), charcoal text (#2d2d2d), single nature accent (forest #3d6b52 or slate #5c7a8a).',
-    typography: 'DM Serif Display + Outfit. Restrained scale, whitespace does the work.',
-    layout: 'Symmetric grid, thin 1px borders, minimal decoration, services as clean list.',
-  },
-  {
-    name: 'Bold Type-Driven',
-    palette: 'White bg + one vivid accent (electric blue #2563eb, deep red #c0392b, or emerald #065f46). High contrast only.',
-    typography: 'Fraunces or Syne weight 900 + Inter. Hero headline: clamp(4rem,9vw,8rem).',
-    layout: 'Type IS the design. Color-block section dividers. Oversized stat numbers. Large full-width CTA.',
-  },
-  {
-    name: 'Warm Artisanal',
-    palette: 'Warm linen bg (#f2ece3), espresso text (#2c1a10), earth accents (terracotta #c4724a or olive #6b7c3d).',
-    typography: 'Lora italic display + Karla body. Warm, crafted, personal.',
-    layout: 'Story-driven hero, rounded cards (8px), soft shadows, organic feel.',
-  },
-  {
-    name: 'Contemporary Studio',
-    palette: 'Warm gray bg (#e8e5e0), dark slate text (#1c2333), bold accent (cobalt #1e40af or plum #5b21b6).',
-    typography: 'Space Grotesk headlines + Inter body. Geometric, confident.',
-    layout: 'Architectural grid, color-blocked service cards, stats row with large numerals.',
-  },
-  {
-    name: 'Deep Navy Prestige',
-    palette: 'Rich navy bg (#0a1628), white text, silver/teal accent (#64b5a8).',
-    typography: 'Libre Baskerville display + Lato body. All-caps subheadings with letter-spacing.',
-    layout: 'Authority-first hero, trust/stats row, named testimonials, clear contact section.',
-  },
-  {
-    name: 'Fresh Modern',
-    palette: 'White bg (#ffffff), near-black text (#111827), one vivid accent chosen for this specific business.',
-    typography: 'Sora or Nunito + Inter. Friendly, approachable, energetic.',
-    layout: 'Hero with gradient accent band, icon-free feature blocks (bold numbers/labels), mobile-first flow.',
-  },
-  {
-    name: 'Brutalist Editorial',
-    palette: 'Pure white bg (#ffffff), jet black text (#000000), single high-contrast accent (red #e63329 or yellow #f5c400).',
-    typography: 'Anton or Bebas Neue for headlines (weight 900, all-caps) + Barlow body. Extreme type scale contrast.',
-    layout: 'Oversized asymmetric hero with raw grid lines, bold ruled dividers, services as stark numbered list, maximum whitespace.',
-  },
-  {
-    name: 'Soft Luxury Rose',
-    palette: 'Blush bg (#fdf6f0), deep espresso text (#1f1008), rose-gold accent (#c9846a). Warm and feminine but premium.',
-    typography: 'Cormorant Garamond italic display + Lato body. Thin weights, generous tracking.',
-    layout: 'Full-bleed soft hero, circular or organic shapes for imagery placeholders, testimonials in soft-bordered cards, CTA in rose-gold.',
-  },
-  {
-    name: 'Midnight Indigo',
-    palette: 'Deep indigo bg (#0d0d2b), lavender-white text (#ede9f6), vivid violet accent (#7c3aed). Bold and nocturnal.',
-    typography: 'Syne weight 800 display + Inter body. Gradient text on key headline words.',
-    layout: 'Dark hero with subtle radial gradient glow, services in bordered indigo cards, stats section with large glowing numerals.',
-  },
-  {
-    name: 'Coastal Premium',
-    palette: 'Soft ocean blue bg (#eef5f9), near-black text (#0f1f2e), deep teal accent (#0a7ea4). Clean, trustworthy, premium.',
-    typography: 'Libre Baskerville display + Source Sans 3 body. Confident but approachable.',
-    layout: 'Airy full-width hero, trust row with key stats, services in teal-accented grid cards, testimonials in clean quote blocks.',
-  },
-  {
-    name: 'Industrial Loft',
-    palette: 'Warm concrete bg (#e8e4de), dark charcoal text (#1a1714), burnt orange accent (#c0542a). Raw, authentic, bold.',
-    typography: 'Space Grotesk weight 700 + IBM Plex Mono for labels. Industrial feel with tight letter-spacing.',
-    layout: 'Textured hero with thick ruled borders, services as bold grid with left-rule accent bars, footer as dense info block.',
-  },
-  {
-    name: 'Japanese Minimalist',
-    palette: 'Off-white washi bg (#f7f4ef), deep ink text (#1a1a1a), single muted accent (rust #b85c38 or ink blue #2a3d5c).',
-    typography: 'Noto Serif Display + Noto Sans. Generous line-height. Restrained weight.',
-    layout: 'Centered, meditative layout. Hero is text-only, no visual clutter. Wide breathing margins. Services as vertical list with thin rules. No decorative elements.',
-  },
-  {
-    name: 'Forest & Craft',
-    palette: 'Deep forest bg (#1a2e1a), warm cream text (#f2ead8), moss green accent (#4a7c59). Earthy, premium, outdoor.',
-    typography: 'Playfair Display italic + Karla. Crafted warmth.',
-    layout: 'Dark nature-tone hero with cream headline, services as cream-on-dark bordered cards, pull-quote testimonial, warm CTA band.',
-  },
-  {
-    name: 'Swiss Corporate',
-    palette: 'Light gray bg (#f4f4f4), deep gray text (#1c1c1c), single corporate accent (blue #1a56db or red #c81e1e).',
-    typography: 'DM Sans or Inter weight 600 + 400. Precise grid, no decorative type. All labels in uppercase.',
-    layout: 'Structured Swiss-grid hero, info in tight horizontal bands, services as clean bordered table layout, maximum legibility.',
-  },
-  {
-    name: 'Cinema Noir',
-    palette: 'Near-black bg (#0c0c0c), silver-white text (#d4d4d4), warm amber accent (#e8a030). Cinematic and authoritative.',
-    typography: 'Libre Baskerville + DM Mono for labels. Italic accent on hero subheadline.',
-    layout: 'Full-bleed dark hero, horizontal silver rule dividers, services as sparse list, testimonial in centered italic block, amber CTA stands alone.',
-  },
-  {
-    name: 'Pastel Tech',
-    palette: 'Very light lavender bg (#f5f3ff), dark slate text (#1e1b4b), medium purple accent (#6d28d9). Modern SaaS aesthetic.',
-    typography: 'Plus Jakarta Sans weight 700 + 400. Rounded feel, energetic without being aggressive.',
-    layout: 'Gradient hero band (lavender to white), features in three-column icon-free cards with purple top-border, clean FAQ strip, bold CTA.',
-  },
-] as const;
+// The list lives in _shared/style-presets.json (imported via _shared/style-presets.ts),
+// shared with the frontend's style picker.
 
 // ─────────────────────────────────────────────────────────────────────────────
 // HTML BUILD — open prompt; the model designs freely, like a direct Claude chat
@@ -273,20 +166,49 @@ TECHNICAL:
 - Output raw HTML starting with <!DOCTYPE html>. No markdown, no fences, no commentary.`;
 }
 
-// Dynamic content: randomly selected style + language. Lives in a second block
-// placed AFTER the cached prefix so the prefix remains an exact match.
-function buildSystemBlocks(lang: LangInfo): [SystemBlock, SystemBlock] {
-  const preset = STYLE_PRESETS[Math.floor(Math.random() * STYLE_PRESETS.length)];
+const TONE_PROMPTS: Record<string, string> = {
+  professional: 'Professional: precise, confident, trustworthy. Short sentences, no slang, no exclamation marks.',
+  friendly: 'Friendly: warm and welcoming, like a neighbour who knows the trade. Plain words, second person ("you").',
+  luxurious: 'Luxurious: refined, understated, exclusive. Evocative sensory language, never pushy or salesy.',
+  playful: 'Playful: light, witty and energetic. Puns and personality are welcome, but stay clear about what is offered.',
+};
+
+const SECTION_PROMPTS: Record<string, string> = {
+  pricing: 'Pricing: 3 clear packages or a price list with realistic prices in the local currency.',
+  faq: 'FAQ: 5–7 questions real customers of this business would ask, with specific answers.',
+  gallery: 'Gallery: a responsive grid of 6 styled image placeholders with captions (no external images).',
+  hours: 'Opening hours: a clear weekly table. Use the hours from the brief; if none are given, write "Contact us for opening hours" instead of inventing times.',
+  contact: 'Contact form: name, email, phone and message fields; on submit, prevent the default and show a thank-you message (no backend).',
+  map: 'Map: a location block with the address and a button linking to https://www.google.com/maps/search/?api=1&query=<URL-encoded address>. No iframe or embedded map.',
+};
+
+// Dynamic content: the chosen (or randomly selected) style, the user's options and the
+// language. Lives in a second block placed AFTER the cached prefix so the prefix remains
+// an exact match. With no options set the text is the same as before options existed.
+function buildSystemBlocks(lang: LangInfo, options?: GenerateOptions | null): [SystemBlock, SystemBlock] {
+  const preset = STYLE_PRESETS.find((p) => p.id === options?.styleId)
+    ?? STYLE_PRESETS[Math.floor(Math.random() * STYLE_PRESETS.length)];
+  const parts = [
+    `SELECTED STYLE: ${preset.name}\n- Colors: ${preset.palette}\n- Type: ${preset.typography}\n- Layout: ${preset.layout}`,
+  ];
+  if (options?.brandColor) {
+    parts.push(`BRAND COLOR: Use ${options.brandColor} as the accent colour instead of the preset's accent (buttons, links, highlights). Keep the preset's background and text colours, and keep text on the accent readable.`);
+  }
+  if (options?.tone && TONE_PROMPTS[options.tone]) {
+    parts.push(`TONE OF VOICE: ${TONE_PROMPTS[options.tone]}`);
+  }
+  const extra = (options?.sections ?? []).filter((s) => SECTION_PROMPTS[s]);
+  if (extra.length) {
+    parts.push(`EXTRA SECTIONS: Besides the required sections, include these, placed between the testimonial and the CTA:\n${extra.map((s) => `- ${SECTION_PROMPTS[s]}`).join('\n')}`);
+  }
+  parts.push(`LANGUAGE: Write every visible word in ${lang.name} (${lang.nativeName}). Code excepted.`);
   return [
     {
       type: 'text',
       text: buildStaticSystemBlock(),
       cache_control: { type: 'ephemeral' },
     },
-    {
-      type: 'text',
-      text: `SELECTED STYLE: ${preset.name}\n- Colors: ${preset.palette}\n- Type: ${preset.typography}\n- Layout: ${preset.layout}\n\nLANGUAGE: Write every visible word in ${lang.name} (${lang.nativeName}). Code excepted.`,
-    },
+    { type: 'text', text: parts.join('\n\n') },
   ];
 }
 
@@ -561,7 +483,16 @@ Deno.serve(async (req) => {
     const raw = await readBoundedJson(req, MAX_BODY_BYTES);
     const parsed = generateSiteSchema.safeParse(raw);
     if (!parsed.success) return errorResponse(400, 'invalid_input', parsed.error.flatten());
-    const { prompt, businessName, businessType, clientLocation, history, sessionId, leadId, currentHtml } = parsed.data;
+    const { prompt, options, action, history, sessionId, leadId, currentHtml } = parsed.data;
+    // options.business (Options panel) wins per field over the legacy top-level fields,
+    // which are still accepted from older clients. Empty strings count as "not set".
+    const biz: NonNullable<NonNullable<GenerateOptions['business']>> = options?.business ?? {};
+    const businessName = biz.name || parsed.data.businessName || null;
+    const businessType = biz.type || parsed.data.businessType || null;
+    const clientLocation = biz.location || parsed.data.clientLocation || null;
+    const businessPhone = biz.phone || null;
+    const businessAddress = biz.address || null;
+    const businessHours = biz.hours || null;
 
     const supabase = adminClient();
     // Select * so missing columns (e.g. credit_balance before migration) don't crash the query.
@@ -577,9 +508,19 @@ Deno.serve(async (req) => {
       businessName ? `Business name: ${businessName}` : null,
       businessType ? `Business type: ${businessType}` : null,
       clientLocation ? `Location: ${clientLocation}` : null,
+      businessPhone ? `Phone: ${businessPhone}` : null,
+      businessAddress ? `Address: ${businessAddress}` : null,
+      businessHours ? `Opening hours: ${businessHours}` : null,
     ].filter(Boolean) as string[];
-    const businessInfoBlock = briefLines.length ? briefLines.join('\n') : `Business context: ${prompt.slice(0, 300)}`;
-    const lang = detectLanguage(clientLocation ?? '', businessName ?? '', prompt);
+    const hasContactDetails = Boolean(businessPhone || businessAddress || businessHours);
+    const businessInfoBlock = briefLines.length
+      ? briefLines.join('\n') + (hasContactDetails
+        ? '\nShow the phone, address and opening hours above exactly as written (contact section and footer). Do not invent other contact details.'
+        : '')
+      : `Business context: ${prompt.slice(0, 300)}`;
+    // An explicit language from the Options panel wins; otherwise detect as before.
+    const lang = LANGUAGES.find((l) => l.code === options?.language)
+      ?? detectLanguage(clientLocation ?? '', businessName ?? '', prompt);
 
     const hasExistingSite = typeof currentHtml === 'string'
       && /<!DOCTYPE\s+html/i.test(currentHtml)
@@ -604,8 +545,13 @@ Deno.serve(async (req) => {
     // message. Done before the reservation so the right action is reserved (an edit costs
     // ~1/3 of a new build). Its tokens are added to the settled total below.
     const totalUsage: TokenUsage = { input_tokens: 0, output_tokens: 0 };
+    // An explicit action from the Options panel skips the classifier.
     let isEditMode = false;
-    if (hasExistingSite) {
+    if (action === 'build') {
+      isEditMode = false;
+    } else if (action === 'edit' && hasExistingSite) {
+      isEditMode = true;
+    } else if (hasExistingSite) {
       try {
         const result = await classifyEditRequest(apiKey, prompt);
         isEditMode = result.isEdit;
@@ -676,7 +622,7 @@ Deno.serve(async (req) => {
         } else {
           // ── BUILD: generate the website directly from the business info ────
           const buildUserMessage = `${businessInfoBlock}\n\n${prompt}`;
-          const sysBlocks = buildSystemBlocks(lang);
+          const sysBlocks = buildSystemBlocks(lang, options);
           const buildMessages: Array<{ role: string; content: string }> = [];
           if (Array.isArray(history)) {
             for (const m of history) {
@@ -719,7 +665,7 @@ Deno.serve(async (req) => {
         }
         if (!resolvedSessionId) {
           const title = (businessName ?? prompt).toString().slice(0, 60);
-          const { data: created } = await supabase.from('chat_sessions').insert({ user_id: user.id, title, lead_id: leadId ?? null }).select('id').single();
+          const { data: created } = await supabase.from('chat_sessions').insert({ user_id: user.id, title, lead_id: leadId ?? null, options: options ?? null }).select('id').single();
           resolvedSessionId = created?.id ?? null;
         } else {
           await supabase.from('chat_sessions').update({ updated_at: new Date().toISOString() }).eq('id', resolvedSessionId);
