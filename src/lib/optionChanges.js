@@ -16,7 +16,7 @@ const BUSINESS_LABELS = {
 const label = (list, id, key = 'id') => list.find((x) => x[key] === id)?.label ?? id;
 const clean = (v) => String(v ?? '').trim();
 
-// built / current: full panel state (see defaultOptions in OptionsPanel.jsx).
+// built / current: full panel state (see defaultOptions in lib/briefOptions.js).
 // Returns { rebuild, rebuildReason, edits: string[] }.
 export function optionChanges(built, current) {
   const result = { rebuild: false, rebuildReason: '', edits: [] };

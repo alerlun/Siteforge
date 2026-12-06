@@ -1,0 +1,70 @@
+// The card that appears in the chat thread after the user describes a new site:
+// what was understood (editable), a style row with Surprise me pre-selected, the rest
+// behind "More options", and one Build button. Nothing is required: Build with nothing
+// touched generates exactly as before (random style).
+import { useState } from 'react';
+import { formatCredits } from '../lib/credits.js';
+import { EXTRA_BUSINESS_KEYS, MAIN_BUSINESS_KEYS } from '../lib/briefOptions.js';
+import {
+  BusinessFields, ColorField, LanguageField, SectionsField, StyleRow, ToneField,
+} from './OptionFields.jsx';
+
+// reading: extract-brief is still running (fields may still fill in).
+// upfront: extra business keys (phone/address/hours) found in the text or the lead,
+// shown with name/type/location instead of under More options.
+export default function BriefCard({ options, onChange, reading, upfront = [], estimate, onBuild, disabled }) {
+  const [more, setMore] = useState(false);
+  const mainKeys = [...MAIN_BUSINESS_KEYS, ...EXTRA_BUSINESS_KEYS.filter((k) => upfront.includes(k))];
+  const moreKeys = EXTRA_BUSINESS_KEYS.filter((k) => !upfront.includes(k));
+
+  return (
+    <div className="card border-accent p-4 font-mono text-sm w-full" role="group" aria-label="Website brief">
+      <fieldset disabled={disabled} className="space-y-4">
+        <div>
+          <div className="flex items-center justify-between mb-2">
+            <span className="label">business</span>
+            {reading && (
+              <span className="text-[11px] text-muted" role="status">reading your message…</span>
+            )}
+          </div>
+          <div className={reading ? 'opacity-60 transition-opacity' : 'transition-opacity'}>
+            <BusinessFields options={options} onChange={onChange} keys={mainKeys} recommend={reading ? [] : ['name', 'type']} />
+          </div>
+        </div>
+
+        <div>
+          <div className="label mb-2">style</div>
+          <StyleRow options={options} onChange={onChange} />
+        </div>
+
+        <div>
+          <button
+            type="button"
+            className="font-mono text-xs uppercase tracking-wider text-muted hover:text-accent"
+            aria-expanded={more}
+            onClick={() => setMore((m) => !m)}
+          >
+            More options {more ? '▾' : '▸'}
+          </button>
+          {more && (
+            <div className="mt-3 space-y-4">
+              {moreKeys.length > 0 && (
+                <BusinessFields options={options} onChange={onChange} keys={moreKeys} />
+              )}
+              <ColorField options={options} onChange={onChange} />
+              <ToneField options={options} onChange={onChange} />
+              <SectionsField options={options} onChange={onChange} />
+              <LanguageField options={options} onChange={onChange} />
+            </div>
+          )}
+        </div>
+
+        <div className="flex justify-end">
+          <button type="button" className="btn-primary whitespace-nowrap" onClick={onBuild}>
+            Build · ~{formatCredits(estimate)} credits
+          </button>
+        </div>
+      </fieldset>
+    </div>
+  );
+}

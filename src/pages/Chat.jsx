@@ -8,15 +8,22 @@ import { estimateCredits, formatCredits, formatCreditsShort, MONTHLY_ALLOWANCE }
 import SaleModal from '../components/SaleModal.jsx';
 import SessionsPanel from '../components/SessionsPanel.jsx';
 import { editRequest, optionChanges } from '../lib/optionChanges.js';
-import OptionsPanel, { defaultOptions, optionsFromSaved, optionsPayload } from '../components/OptionsPanel.jsx';
+import BriefCard from '../components/BriefCard.jsx';
+import {
+  briefSummary, defaultOptions, EXTRA_BUSINESS_KEYS, mergeExtracted, optionsFromSaved, optionsPayload,
+} from '../lib/briefOptions.js';
+import { extractBrief } from '../lib/extractBrief.js';
 
 // generate-site accepts at most 40 history messages of up to 4000 chars each
 // (_shared/validation.ts); longer chats send only the most recent ones.
 const HISTORY_LIMIT = 40;
 const HISTORY_MAX_CHARS = 4000;
 
+// Messages typed while a BriefCard is open are `pending`: shown, but not sent as history
+// (they go into the build's prompt) and not yet saved.
 function historyFor(messages) {
   return messages
+    .filter((m) => !m.pending)
     .slice(-HISTORY_LIMIT)
     .map((m) => ({ role: m.role, content: String(m.content ?? '').slice(0, HISTORY_MAX_CHARS) }));
 }
@@ -48,14 +55,19 @@ export default function Chat() {
 
   const [messages, setMessages] = useState([]);
   const [input, setInput] = useState(initialPrompt);
-  // Options panel state, see defaultOptions() in OptionsPanel.jsx.
+  // The brief (generation options), see defaultOptions() in lib/briefOptions.js.
   const [options, setOptions] = useState(() => defaultOptions(initialMeta));
-  // Desktop: open in a new chat without a site, collapsed once a site exists.
-  // Mobile: a bottom sheet, closed until the Options button is tapped.
-  const [optionsOpen, setOptionsOpen] = useState(true);
-  const [optionsSheet, setOptionsSheet] = useState(false);
+  const optionsRef = useRef(options);
+  optionsRef.current = options;
+  // The open BriefCard, null when none: { prompt, reading, upfront, building }.
+  // prompt = every message typed since the card opened; building = hidden while generating.
+  const [brief, setBrief] = useState(null);
+  // Guards against a slow extract-brief answer landing after the chat changed or a newer
+  // message was sent; lastExtractRef = the previous answer (see mergeExtracted).
+  const extractReqRef = useRef(0);
+  const lastExtractRef = useRef(null);
   // The options the site on screen was built with (null without a site). After reopening
-  // a chat this is the saved panel state, the closest record available.
+  // a chat this is the saved brief, the closest record available.
   const [builtOptions, setBuiltOptions] = useState(null);
   const [leadId, setLeadId] = useState(initialLeadId);
   const [html, setHtml] = useState('');
@@ -140,9 +152,15 @@ export default function Chat() {
     }
   }, [messages, busy]);
 
+  function closeBrief() {
+    extractReqRef.current += 1;
+    lastExtractRef.current = null;
+    setBrief(null);
+  }
+
   async function selectSession(id) {
     selectingRef.current = id;
-    clearTimeout(optionsSaveTimer.current);
+    closeBrief();
     const sessionLeadId = sessions.find((s) => s.id === id)?.lead_id ?? null;
     setActiveSessionId(id);
     setLeadId(sessionLeadId);
@@ -186,29 +204,17 @@ export default function Chat() {
     if (site) setBuiltOptions(loaded);
   }
 
-  // Panel changes are saved to the chat (debounced). The chat id is captured at change
-  // time, so a save can never land on a chat opened afterwards. A chat that does not
-  // exist yet gets its options from generate-site when it is created.
-  const optionsSaveTimer = useRef(null);
+  // The brief is saved to the chat when a generation that used it succeeds (runGeneration),
+  // not on every keystroke.
   const selectingRef = useRef(null);
   function changeOptions(next) {
     setOptions(next);
-    const sid = activeSessionId;
-    if (!sid) return;
-    clearTimeout(optionsSaveTimer.current);
-    optionsSaveTimer.current = setTimeout(async () => {
-      const { error: saveErr } = await supabase
-        .from('chat_sessions')
-        .update({ options: optionsPayload(next) })
-        .eq('id', sid);
-      if (saveErr) console.error('[chat] options not saved', saveErr);
-    }, 800);
   }
 
   function newSession() {
     setBuiltOptions(null);
     selectingRef.current = null;
-    clearTimeout(optionsSaveTimer.current);
+    closeBrief();
     setActiveSessionId(null);
     setLeadId(null);
     setMessages([]);
@@ -237,23 +243,63 @@ export default function Chat() {
   function onSubmit(e) {
     e.preventDefault();
     if (!input.trim() || busy) return;
+    // Without a site on screen every message describes the site to build: show the card.
+    if (!html) {
+      openBrief(input.trim());
+      return;
+    }
     runGeneration(input.trim(), { estimate: genEstimate, clearInput: true });
   }
 
+  // Shows the message, opens (or updates) the BriefCard and fills it from extract-brief.
+  // A message sent while the card is open adds to the same brief ("actually it's in Malmö").
+  async function openBrief(text) {
+    setError('');
+    setInput('');
+    setMessages((prev) => [...prev, { role: 'user', content: text, pending: true }]);
+    const prompt = brief ? `${brief.prompt}\n${text}` : text;
+    setBrief((b) => ({ upfront: [], building: false, ...b, prompt, reading: true }));
+    const req = ++extractReqRef.current;
+    const answer = await extractBrief(prompt);
+    if (req !== extractReqRef.current) return; // chat changed or a newer message was sent
+    const merged = mergeExtracted(optionsRef.current, answer, lastExtractRef.current);
+    if (answer) lastExtractRef.current = answer;
+    setOptions(merged);
+    const found = EXTRA_BUSINESS_KEYS.filter((k) => String(merged.business[k] ?? '').trim());
+    setBrief((b) => (b ? { ...b, reading: false, upfront: [...new Set([...b.upfront, ...found])] } : b));
+  }
+
+  async function buildFromBrief() {
+    if (!brief || busy) return;
+    extractReqRef.current += 1; // a late extract answer must not change what was built
+    setBrief((b) => ({ ...b, reading: false, building: true }));
+    const ok = await runGeneration(brief.prompt, { action: 'build', estimate: genEstimate, shown: true });
+    if (ok) {
+      lastExtractRef.current = null;
+      setBrief(null);
+    } else {
+      // Not enough credits or the build failed: bring the card back to try again.
+      setBrief((b) => (b ? { ...b, building: false } : b));
+    }
+  }
+
   // action: undefined = the server decides edit vs build; 'edit' = Apply changes;
-  // 'build' = Rebuild with new style. estimate = the credit pre-flight for that action.
-  async function runGeneration(userContent, { action, estimate, clearInput = false } = {}) {
-    if (busy) return;
+  // 'build' = Rebuild / BriefCard Build. estimate = the credit pre-flight for that action.
+  // shown: the user's text is already in the thread as pending messages (BriefCard);
+  // they are saved as one message only once the generation succeeds.
+  // Returns true when a site came back.
+  async function runGeneration(userContent, { action, estimate, clearInput = false, shown = false } = {}) {
+    if (busy) return false;
     setError('');
     setLimitHit(false);
     if (creditBalance < estimate) {
       setLimitHit(true);
-      return;
+      return false;
     }
     const userMsg = { role: 'user', content: userContent };
     const history = historyFor(messages);
     const sentOptions = options;
-    setMessages((prev) => [...prev, userMsg]);
+    if (!shown) setMessages((prev) => [...prev, userMsg]);
     if (clearInput) setInput('');
     setProgress(null);
     setBusy(true);
@@ -268,7 +314,7 @@ export default function Chat() {
       }
     };
     let userMsgRow = null;
-    if (activeSessionId) {
+    if (activeSessionId && !shown) {
       const res = await supabase
         .from('chat_messages')
         .insert({ session_id: activeSessionId, user_id: user.id, role: 'user', content: userContent })
@@ -320,21 +366,32 @@ export default function Chat() {
           : `Generated site${reviewedNote}.`;
 
       // Backfill session linkage if it was just created server-side.
-      if (newSessionId && newSessionId !== activeSessionId) {
-        setActiveSessionId(newSessionId);
-        if (userMsgRow) {
+      const sessionToUse = newSessionId ?? activeSessionId;
+      if (newSessionId && newSessionId !== activeSessionId) setActiveSessionId(newSessionId);
+      if (userMsgRow) {
+        if (newSessionId && newSessionId !== activeSessionId) {
           noteSave(await supabase
             .from('chat_messages')
             .update({ session_id: newSessionId })
             .eq('id', userMsgRow.id));
-        } else {
-          noteSave(await supabase
-            .from('chat_messages')
-            .insert({ session_id: newSessionId, user_id: user.id, role: 'user', content: userContent }));
         }
+      } else if (sessionToUse) {
+        // New chat, or a BriefCard build (its message is saved only now).
+        noteSave(await supabase
+          .from('chat_messages')
+          .insert({ session_id: sessionToUse, user_id: user.id, role: 'user', content: userContent }));
+      }
+      if (shown) setMessages((prev) => prev.map((m) => (m.pending ? { ...m, pending: false } : m)));
+
+      // A build from the card or an option change: remember the brief with the chat.
+      if (action && sessionToUse) {
+        const { error: optErr } = await supabase
+          .from('chat_sessions')
+          .update({ options: optionsPayload(sentOptions) })
+          .eq('id', sessionToUse);
+        if (optErr) console.error('[chat] options not saved', optErr);
       }
 
-      const sessionToUse = newSessionId ?? activeSessionId;
       if (sessionToUse) {
         noteSave(await supabase.from('chat_messages').insert({
           session_id: sessionToUse,
@@ -365,6 +422,7 @@ export default function Chat() {
 
       // On mobile, jump to preview after generation completes.
       if (isMobile) setMobileTab('preview');
+      return true;
     } catch (err) {
       // The server may have charged or refunded credits before the error; re-read the balance.
       refreshProfile();
@@ -374,6 +432,7 @@ export default function Chat() {
         const detail = err.data?.detail;
         setError(detail ? `${err.message}: ${detail}` : (err.message || 'Generation failed.'));
       }
+      return false;
     } finally {
       setBusy(false);
       setProgress(null);
@@ -386,7 +445,6 @@ export default function Chat() {
   const pending = hasSite ? optionChanges(builtOptions, options) : null;
   const rebuildEstimate = estimateCredits('generation', historyFor(messages).reduce((n, m) => n + m.content.length, 0));
   const applyEstimate = estimateCredits('edit', html.length);
-  useEffect(() => { setOptionsOpen(!hasSite); }, [hasSite]);
 
   // Fullscreen shows the same sandboxed iframe in an overlay. It must not open the blob
   // URL in a new tab: a top-level blob: document runs in the app's origin without a
@@ -498,10 +556,26 @@ export default function Chat() {
             style={isMobile ? {} : { width: genW }}
           >
             <div ref={threadRef} className="flex-1 overflow-y-auto px-4 py-4 space-y-4">
-              {messages.length === 0 && !busy && <EmptyState />}
+              {messages.length === 0 && !busy && !brief && <EmptyState />}
+              {hasSite && builtOptions && (
+                <div className="font-mono text-[11px] text-muted border-b border-border pb-2 truncate" title="What this site was built with">
+                  {briefSummary(builtOptions)}
+                </div>
+              )}
               {messages.map((m, i) => (
                 <Message key={i} role={m.role} content={m.content} />
               ))}
+              {brief && !brief.building && (
+                <BriefCard
+                  options={options}
+                  onChange={changeOptions}
+                  reading={brief.reading}
+                  upfront={brief.upfront}
+                  estimate={genEstimate}
+                  onBuild={buildFromBrief}
+                  disabled={busy}
+                />
+              )}
               {busy && (progress?.mode === 'build' || progress?.mode === 'edit'
                 ? (
                   <GenerationProgress
@@ -539,24 +613,6 @@ export default function Chat() {
                 </div>
               )}
             </div>
-            {!isMobile && (
-              <div className="border-t border-border shrink-0">
-                <button
-                  type="button"
-                  className="w-full px-4 py-2 flex items-center justify-between font-mono text-xs uppercase tracking-wider text-muted hover:text-accent"
-                  aria-expanded={optionsOpen}
-                  onClick={() => setOptionsOpen((o) => !o)}
-                >
-                  <span>Options</span>
-                  <span aria-hidden="true">{optionsOpen ? '▾' : '▸'}</span>
-                </button>
-                {optionsOpen && (
-                  <div className="px-4 pb-3 max-h-[40vh] overflow-y-auto">
-                    <OptionsPanel options={options} onChange={changeOptions} disabled={busy} />
-                  </div>
-                )}
-              </div>
-            )}
             {pending && (pending.rebuild || pending.edits.length > 0) && (
               <div className="border-t border-border px-3 py-2 flex items-center justify-between gap-2 font-mono text-xs">
                 <span className="text-muted">
@@ -591,7 +647,9 @@ export default function Chat() {
                 placeholder={
                   html
                     ? 'Tell it what to change…'
-                    : 'Paste business info — name, address, phone, hours, what they do…'
+                    : brief
+                      ? 'Add more details, or press Build above…'
+                      : "Describe the website — e.g. a site for Maria's bakery in Lund"
                 }
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
@@ -601,17 +659,8 @@ export default function Chat() {
                 disabled={busy}
               />
               <div className="flex flex-col gap-2 self-end">
-                {isMobile && (
-                  <button
-                    type="button"
-                    className="btn text-xs px-2 py-1 whitespace-nowrap"
-                    onClick={() => setOptionsSheet(true)}
-                  >
-                    ⚙ Options
-                  </button>
-                )}
                 <button className="btn-primary whitespace-nowrap" disabled={busy || !input.trim()}>
-                  {busy ? '…' : 'Generate'}
+                  {busy ? '…' : 'Send'}
                 </button>
               </div>
             </form>
@@ -689,28 +738,6 @@ export default function Chat() {
         onClose={() => setSaleOpen(false)}
         onSaved={(updated) => setLatestSite(updated)}
       />
-
-      {isMobile && optionsSheet && (
-        <div
-          className="fixed inset-0 z-40 flex flex-col justify-end bg-black/60"
-          onClick={() => setOptionsSheet(false)}
-        >
-          <div
-            className="bg-bg border-t border-border max-h-[80vh] overflow-y-auto p-4"
-            role="dialog"
-            aria-label="Options"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center justify-between mb-3">
-              <span className="font-mono text-xs uppercase tracking-wider text-muted">Options</span>
-              <button type="button" className="btn text-xs px-2 py-1" onClick={() => setOptionsSheet(false)}>
-                Done
-              </button>
-            </div>
-            <OptionsPanel options={options} onChange={changeOptions} disabled={busy} />
-          </div>
-        </div>
-      )}
 
       {fullscreen && previewUrl && (
         <div ref={fullscreenRef} className="fixed inset-0 z-50 flex flex-col bg-black">
@@ -889,11 +916,11 @@ function EmptyState() {
   return (
     <div className="card p-5 font-mono text-sm text-muted">
       <div className="label mb-3">how to start</div>
-      Paste a business description into the input below. Example:
+      Describe the website in your own words below. You then get a short card to check the
+      details and pick a style before anything is built. Example:
       <div className="mt-3 p-3 border border-border bg-bg text-text whitespace-pre-wrap text-xs">
-{`Blue Leaf Coffee, 123 Main St
-Specialty lattes, cozy atmosphere
-Mon–Sat 7am–8pm, phone 555-1234`}
+{`A site for Blue Leaf Coffee in Lund, specialty lattes,
+open Mon–Sat 7–20, phone 046-123 45`}
       </div>
     </div>
   );
