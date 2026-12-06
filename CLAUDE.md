@@ -45,13 +45,27 @@ SiteForge: AI website generator for local-business outreach. Generate a site for
 
 ## Agent skills
 
+### Workflow for new features
+
+Take every new feature or larger change through these five steps, in this order. Do not skip a step or start the next one before the user has confirmed that the current one is finished. Bug fixes and small, contained changes do not need the workflow.
+
+1. **`/grill-me`**: interview the user until the design is settled. Write no spec and no code yet.
+2. **`/to-spec`**: turn the conversation into a spec in `docs/superpowers/specs/` (not `.scratch/`).
+3. **`/to-tickets`**: break the spec into tickets under `.scratch/<feature-slug>/issues/`.
+4. **`/tdd`**: implement the tickets one at a time, test-first (red → green), with a build after each ticket.
+5. **`/improve-codebase-architecture`**: look for deepening opportunities in the code that was just built.
+
+`/grill-me`, `/to-spec`, `/to-tickets` and `/improve-codebase-architecture` can only be started by the user typing them. Never imitate them by hand. At the end of each step, say which command comes next, for example "Klart. Nästa steg: skriv `/to-spec`." Claude can start `/tdd` itself once the user has said go.
+
+The project has no test runner yet (see Commands). The first time step 4 runs, propose a setup (Vitest for `src/`, `deno test` for `supabase/functions/`) and wait for the user's go before installing anything.
+
 ### Issue tracker
 
 Issues live as local markdown files under `.scratch/<feature-slug>/issues/`, not GitHub Issues. The `gh` CLI is installed (`C:\Program Files\GitHub CLI`, may need adding to PATH) and is used for PRs. See `docs/agents/issue-tracker.md`.
 
 ### Triage labels
 
-Default five-role vocabulary (`needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`), recorded as a `Status:` line in each issue file. See `docs/agents/triage-labels.md`.
+Default five-role vocabulary (`needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`) plus `done` for merged work, recorded as a `Status:` line in each issue file. See `docs/agents/triage-labels.md`.
 
 ### Domain docs
 
