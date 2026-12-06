@@ -10,7 +10,7 @@ import { STYLE_PRESETS } from '../_shared/style-presets.ts';
 import { LANGUAGES, type LangInfo } from '../_shared/generator-options.ts';
 import {
   ASSET_IMAGE_TOKENS, REFERENCE_IMAGE_TOKENS, assetsPrompt, imageBlocks, loadAssets, placeAssets,
-  referencesPrompt, referenceUrls, replaceImagePlaceholders, type PlacedAsset,
+  editAssetsText, referencesPrompt, referenceUrls, replaceImagePlaceholders, type PlacedAsset,
 } from '../_shared/site-assets.ts';
 
 const MAX_BODY_BYTES = 640 * 1024; // currentHtml can be large in edit mode
@@ -619,7 +619,7 @@ Deno.serve(async (req) => {
           let applyingSent = false;
           const { text: editRaw, usage: editUsage } = await callClaude(apiKey, [
             { role: 'system', content: editSystemPrompt(lang) },
-            { role: 'user', content: `CURRENT HTML:\n${currentHtml}\n\nCHANGE REQUEST:\n${prompt}` },
+            { role: 'user', content: `CURRENT HTML:\n${currentHtml}\n\n${editAssetsText(placedAssets)}CHANGE REQUEST:\n${prompt}` },
           ], 0.2, EDIT_MAX_OUTPUT_TOKENS, undefined, MODEL, () => {
             if (applyingSent) return;
             applyingSent = true;

@@ -101,6 +101,19 @@ ${list}
 - Use every image at least once. Where no image fits, keep the styled placeholder approach.`;
 }
 
+// Chat edits: a text-only list of the chat's own images (no vision, so an edit stays
+// cheap), so "add the team photo to the about section" works, also for images uploaded
+// after the site was built. Empty string when the chat has none.
+export function editAssetsText(placed: PlacedAsset[]): string {
+  if (!placed.length) return '';
+  const list = placed.map((p) => `- {{IMG:${p.key}}} — ${p.role} — ${p.url}`).join('\n');
+  return `THE BUSINESS'S OWN IMAGES (placeholder — role — URL):
+${list}
+To add one of these images, write its placeholder as the source, e.g. <img src="{{IMG:${placed[0].key}}}" alt="…"> or url('{{IMG:${placed[0].key}}}'); it becomes the URL afterwards. An image already in the site appears by its URL. Never invent other image URLs or placeholders.
+
+`;
+}
+
 export function referencesPrompt(count: number): string {
   return `INSPIRATION (${count} image${count === 1 ? '' : 's'} at the end of the user message): use ${count === 1 ? 'it' : 'them'} only as a reference for layout, composition and mood. Do not copy text, logos, branding or images from ${count === 1 ? 'it' : 'them'}, and never embed ${count === 1 ? 'it' : 'them'} in the site.`;
 }
