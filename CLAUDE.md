@@ -50,7 +50,7 @@ SiteForge: AI website generator for local-business outreach. Generate a site for
 Take every new feature or larger change through these five steps, in this order. Do not skip a step or start the next one before the user has confirmed that the current one is finished. Bug fixes and small, contained changes do not need the workflow.
 
 1. **`/grill-me`**: interview the user until the design is settled. Write no spec and no code yet.
-2. **`/to-spec`**: turn the conversation into a spec.
+2. **`/to-spec`**: turn the conversation into a spec in `docs/superpowers/specs/` (not `.scratch/`).
 3. **`/to-tickets`**: break the spec into tickets under `.scratch/<feature-slug>/issues/`.
 4. **`/tdd`**: implement the tickets one at a time, test-first (red → green), with a build after each ticket.
 5. **`/improve-codebase-architecture`**: look for deepening opportunities in the code that was just built.

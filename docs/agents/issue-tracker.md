@@ -1,18 +1,18 @@
 # Issue tracker: Local Markdown
 
-Issues and specs for this repo live as markdown files in `.scratch/`.
+Specs live in `docs/superpowers/specs/` (committed, reviewed in PRs). Issues (tickets) live as markdown files in `.scratch/`.
 
 ## Conventions
 
 - One feature per directory: `.scratch/<feature-slug>/`
-- The spec is `.scratch/<feature-slug>/spec.md`
+- The spec is `docs/superpowers/specs/<YYYY-MM-DD>-<feature-slug>-design.md`, with a header of `**Date:**`, `**Status:**` (`ready-for-agent` when written, `Implemented` once merged) and `**Goal:**`. Each issue file links back to its spec with a `Spec:` line
 - Implementation issues are one file per ticket at `.scratch/<feature-slug>/issues/<NN>-<slug>.md`, numbered from `01`, never a single combined tickets file
 - Triage state is recorded as a `Status:` line near the top of each issue file (see `triage-labels.md` for the role strings)
 - Comments and conversation history append to the bottom of the file under a `## Comments` heading
 
 ## When a skill says "publish to the issue tracker"
 
-Create a new file under `.scratch/<feature-slug>/` (creating the directory if needed).
+A spec (`/to-spec`): create the file in `docs/superpowers/specs/` as above. A ticket (`/to-tickets`): create a file under `.scratch/<feature-slug>/issues/` (creating the directory if needed).
 
 ## When a skill says "fetch the relevant ticket"
 
