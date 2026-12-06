@@ -2,8 +2,23 @@ import { z } from 'https://esm.sh/zod@3.23.8';
 
 const trimmedString = (max: number) => z.string().trim().max(max);
 
+// Optional generation options from the chat's Options panel. Every field is optional;
+// an empty object means "behave as before".
+export const generateOptionsSchema = z.object({
+  business: z.object({
+    name: trimmedString(120).optional().nullable(),
+    type: trimmedString(80).optional().nullable(),
+    location: trimmedString(120).optional().nullable(),
+    phone: trimmedString(40).optional().nullable(),
+    address: trimmedString(200).optional().nullable(),
+    hours: trimmedString(300).optional().nullable(),
+  }).optional().nullable(),
+});
+export type GenerateOptions = z.infer<typeof generateOptionsSchema>;
+
 export const generateSiteSchema = z.object({
   prompt: z.string().trim().min(1).max(4000),
+  options: generateOptionsSchema.optional().nullable(),
   businessName: trimmedString(120).optional().nullable(),
   businessType: trimmedString(80).optional().nullable(),
   clientLocation: trimmedString(120).optional().nullable(),

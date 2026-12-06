@@ -3,7 +3,7 @@
 import { corsHeaders } from '../_shared/cors.ts';
 import { adminClient, getUser, PLAN_LIMITS } from '../_shared/auth.ts';
 import { readBoundedJson, errorResponse, fromHttpError, clientIp } from '../_shared/guards.ts';
-import { generateSiteSchema } from '../_shared/validation.ts';
+import { generateSiteSchema, type GenerateOptions } from '../_shared/validation.ts';
 import { enforce } from '../_shared/ratelimit.ts';
 import { checkReferralActivation } from '../_shared/referral.ts';
 import { STYLE_PRESETS } from '../_shared/style-presets.ts';
@@ -454,7 +454,16 @@ Deno.serve(async (req) => {
     const raw = await readBoundedJson(req, MAX_BODY_BYTES);
     const parsed = generateSiteSchema.safeParse(raw);
     if (!parsed.success) return errorResponse(400, 'invalid_input', parsed.error.flatten());
-    const { prompt, businessName, businessType, clientLocation, history, sessionId, leadId, currentHtml } = parsed.data;
+    const { prompt, options, history, sessionId, leadId, currentHtml } = parsed.data;
+    // options.business (Options panel) wins per field over the legacy top-level fields,
+    // which are still accepted from older clients. Empty strings count as "not set".
+    const biz: NonNullable<NonNullable<GenerateOptions['business']>> = options?.business ?? {};
+    const businessName = biz.name || parsed.data.businessName || null;
+    const businessType = biz.type || parsed.data.businessType || null;
+    const clientLocation = biz.location || parsed.data.clientLocation || null;
+    const businessPhone = biz.phone || null;
+    const businessAddress = biz.address || null;
+    const businessHours = biz.hours || null;
 
     const supabase = adminClient();
     // Select * so missing columns (e.g. credit_balance before migration) don't crash the query.
@@ -470,8 +479,16 @@ Deno.serve(async (req) => {
       businessName ? `Business name: ${businessName}` : null,
       businessType ? `Business type: ${businessType}` : null,
       clientLocation ? `Location: ${clientLocation}` : null,
+      businessPhone ? `Phone: ${businessPhone}` : null,
+      businessAddress ? `Address: ${businessAddress}` : null,
+      businessHours ? `Opening hours: ${businessHours}` : null,
     ].filter(Boolean) as string[];
-    const businessInfoBlock = briefLines.length ? briefLines.join('\n') : `Business context: ${prompt.slice(0, 300)}`;
+    const hasContactDetails = Boolean(businessPhone || businessAddress || businessHours);
+    const businessInfoBlock = briefLines.length
+      ? briefLines.join('\n') + (hasContactDetails
+        ? '\nShow the phone, address and opening hours above exactly as written (contact section and footer). Do not invent other contact details.'
+        : '')
+      : `Business context: ${prompt.slice(0, 300)}`;
     const lang = detectLanguage(clientLocation ?? '', businessName ?? '', prompt);
 
     const hasExistingSite = typeof currentHtml === 'string'

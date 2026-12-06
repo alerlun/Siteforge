@@ -7,6 +7,7 @@ import { downloadHtml } from '../lib/utils.js';
 import { estimateCredits, formatCredits, formatCreditsShort, MONTHLY_ALLOWANCE } from '../lib/credits.js';
 import SaleModal from '../components/SaleModal.jsx';
 import SessionsPanel from '../components/SessionsPanel.jsx';
+import OptionsPanel, { businessFromMeta, compactBusiness } from '../components/OptionsPanel.jsx';
 
 // generate-site accepts at most 40 history messages of up to 4000 chars each
 // (_shared/validation.ts); longer chats send only the most recent ones.
@@ -46,7 +47,12 @@ export default function Chat() {
 
   const [messages, setMessages] = useState([]);
   const [input, setInput] = useState(initialPrompt);
-  const [meta, setMeta] = useState(initialMeta);
+  // Options panel state: { business: { name, type, location, phone, address, hours } }.
+  const [options, setOptions] = useState(() => ({ business: businessFromMeta(initialMeta) }));
+  // Desktop: open in a new chat without a site, collapsed once a site exists.
+  // Mobile: a bottom sheet, closed until the Options button is tapped.
+  const [optionsOpen, setOptionsOpen] = useState(true);
+  const [optionsSheet, setOptionsSheet] = useState(false);
   const [leadId, setLeadId] = useState(initialLeadId);
   const [html, setHtml] = useState('');
   const [previewUrl, setPreviewUrl] = useState('');
@@ -150,11 +156,14 @@ export default function Chat() {
     if (sites && sites.length) {
       setLatestSite(sites[0]);
       setHtml(sites[0].html_output ?? '');
-      setMeta({
-        businessName: sites[0].business_name,
-        businessType: sites[0].business_type,
-        clientLocation: sites[0].client_location,
-      });
+      setOptions((prev) => ({
+        ...prev,
+        business: businessFromMeta({
+          businessName: sites[0].business_name,
+          businessType: sites[0].business_type,
+          clientLocation: sites[0].client_location,
+        }),
+      }));
     }
   }
 
@@ -166,7 +175,7 @@ export default function Chat() {
     setLatestSite(null);
     setError('');
     setLimitHit(false);
-    setMeta(initialMeta);
+    setOptions({ business: businessFromMeta(initialMeta) });
   }
 
   async function deleteSession(id) {
@@ -222,11 +231,14 @@ export default function Chat() {
     }
 
     try {
+      const business = compactBusiness(options.business);
       const data = await callFunction('generate-site', {
         prompt: userContent,
-        businessName: meta?.businessName ?? null,
-        businessType: meta?.businessType ?? null,
-        clientLocation: meta?.clientLocation ?? null,
+        options: business ? { business } : null,
+        // Legacy fields, kept so an older deployed generate-site still gets the basics.
+        businessName: business?.name ?? null,
+        businessType: business?.type ?? null,
+        clientLocation: business?.location ?? null,
         history,
         sessionId: activeSessionId,
         leadId,
@@ -315,7 +327,10 @@ export default function Chat() {
     }
   }
 
-  const businessForFile = latestSite?.business_name || meta?.businessName || 'site';
+  const businessForFile = latestSite?.business_name || options.business?.name || 'site';
+
+  const hasSite = Boolean(html);
+  useEffect(() => { setOptionsOpen(!hasSite); }, [hasSite]);
 
   // Fullscreen shows the same sandboxed iframe in an overlay. It must not open the blob
   // URL in a new tab: a top-level blob: document runs in the app's origin without a
@@ -468,6 +483,24 @@ export default function Chat() {
                 </div>
               )}
             </div>
+            {!isMobile && (
+              <div className="border-t border-border shrink-0">
+                <button
+                  type="button"
+                  className="w-full px-4 py-2 flex items-center justify-between font-mono text-xs uppercase tracking-wider text-muted hover:text-accent"
+                  aria-expanded={optionsOpen}
+                  onClick={() => setOptionsOpen((o) => !o)}
+                >
+                  <span>Options</span>
+                  <span aria-hidden="true">{optionsOpen ? '▾' : '▸'}</span>
+                </button>
+                {optionsOpen && (
+                  <div className="px-4 pb-3 max-h-[40vh] overflow-y-auto">
+                    <OptionsPanel options={options} onChange={setOptions} disabled={busy} />
+                  </div>
+                )}
+              </div>
+            )}
             <form onSubmit={onSubmit} className="border-t border-border p-3 flex gap-2">
               <textarea
                 className="input font-mono resize-none flex-1"
@@ -484,9 +517,20 @@ export default function Chat() {
                 }}
                 disabled={busy}
               />
-              <button className="btn-primary self-end whitespace-nowrap" disabled={busy || !input.trim()}>
-                {busy ? '…' : 'Generate'}
-              </button>
+              <div className="flex flex-col gap-2 self-end">
+                {isMobile && (
+                  <button
+                    type="button"
+                    className="btn text-xs px-2 py-1 whitespace-nowrap"
+                    onClick={() => setOptionsSheet(true)}
+                  >
+                    ⚙ Options
+                  </button>
+                )}
+                <button className="btn-primary whitespace-nowrap" disabled={busy || !input.trim()}>
+                  {busy ? '…' : 'Generate'}
+                </button>
+              </div>
             </form>
           </section>
 
@@ -562,6 +606,28 @@ export default function Chat() {
         onClose={() => setSaleOpen(false)}
         onSaved={(updated) => setLatestSite(updated)}
       />
+
+      {isMobile && optionsSheet && (
+        <div
+          className="fixed inset-0 z-40 flex flex-col justify-end bg-black/60"
+          onClick={() => setOptionsSheet(false)}
+        >
+          <div
+            className="bg-bg border-t border-border max-h-[80vh] overflow-y-auto p-4"
+            role="dialog"
+            aria-label="Options"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between mb-3">
+              <span className="font-mono text-xs uppercase tracking-wider text-muted">Options</span>
+              <button type="button" className="btn text-xs px-2 py-1" onClick={() => setOptionsSheet(false)}>
+                Done
+              </button>
+            </div>
+            <OptionsPanel options={options} onChange={setOptions} disabled={busy} />
+          </div>
+        </div>
+      )}
 
       {fullscreen && previewUrl && (
         <div ref={fullscreenRef} className="fixed inset-0 z-50 flex flex-col bg-black">
