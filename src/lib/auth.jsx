@@ -10,6 +10,7 @@ const AuthCtx = createContext({
   user: null,
   profile: null,
   loading: true,
+  pipeline: null,
   refreshProfile: async () => {},
   signOut: async () => {},
 });
@@ -18,6 +19,10 @@ export function AuthProvider({ children }) {
   const [user, setUser] = useState(null);
   const [profile, setProfile] = useState(null);
   const [loading, setLoading] = useState(true);
+  // Which engine Chat and Editor use for this user: 'project' or 'legacy'
+  // (get_build_pipeline() RPC, read once per signed-in user). Null while unknown or
+  // signed out; callers treat anything but 'project' as legacy.
+  const [pipeline, setPipeline] = useState(null);
 
   // Each load gets a sequence number; only the newest response is applied, so a slow
   // older request can't overwrite a newer balance.
@@ -71,6 +76,19 @@ export function AuthProvider({ children }) {
     };
   }, [loadProfile]);
 
+  const uid = user?.id;
+  useEffect(() => {
+    setPipeline(null);
+    if (!uid) return;
+    let active = true;
+    supabase.rpc('get_build_pipeline').then(({ data, error }) => {
+      if (!active) return;
+      if (error) console.error('[auth] build pipeline load failed', error);
+      setPipeline(data === 'project' ? 'project' : 'legacy');
+    });
+    return () => { active = false; };
+  }, [uid]);
+
   const refreshProfile = useCallback(async () => {
     if (user?.id) await loadProfile(user.id);
   }, [user, loadProfile]);
@@ -103,7 +121,7 @@ export function AuthProvider({ children }) {
   }, []);
 
   return (
-    <AuthCtx.Provider value={{ user, profile, loading, refreshProfile, signOut }}>
+    <AuthCtx.Provider value={{ user, profile, loading, pipeline, refreshProfile, signOut }}>
       {children}
     </AuthCtx.Provider>
   );

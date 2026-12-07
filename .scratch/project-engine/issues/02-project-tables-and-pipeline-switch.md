@@ -6,11 +6,34 @@ Spec: `docs/superpowers/specs/2026-12-07-project-engine-phase1-design.md` (paren
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** ready-for-agent (implemented, branch project-engine-02-tables, not merged)
 
-- [ ] Migration files written and shown to the user; applied only after review
-- [ ] A signed-in user on the allow-list gets `project`, everyone else `legacy`; anon gets nothing
-- [ ] A user cannot read or insert into another user's project or versions (checked with two accounts)
-- [ ] The current-version RPC rejects a version from another project or another user
-- [ ] Client exposes the pipeline to Chat and Editor; legacy behaviour unchanged for everyone else
-- [ ] `npm run build` passes
+- [x] Migration files written and shown to the user; applied only after review
+- [x] A signed-in user on the allow-list gets `project`, everyone else `legacy`; anon gets nothing
+- [x] A user cannot read or insert into another user's project or versions (checked with two accounts)
+- [x] The current-version RPC rejects a version from another project or another user
+- [x] Client exposes the pipeline to Chat and Editor; legacy behaviour unchanged for everyone else
+- [x] `npm run build` passes
+
+## Comments
+
+**2026-12-07: done, applied to production.**
+
+Five migrations (`supabase/migrations/20261207120000`–`20261207120400`), reviewed by the user and applied with `supabase db push` (the CLI is now linked to the project). Read-only checks after applying: anon has no access to the tables or RPCs; authenticated has select on `projects`, select + insert on `project_versions`, no update/delete; config defaults `build_pipeline = legacy`, `project_pipeline_users = []`, so nobody's behaviour changed.
+
+Two-user test (one `DO` block ending in `RAISE EXCEPTION`, so everything was rolled back; verified afterwards: 0 projects, 0 versions, allow-list `[]`):
+
+| check | result |
+|---|---|
+| A on the allow-list → `get_build_pipeline()` | `project` |
+| B not on the list | `legacy` |
+| anon calls `get_build_pipeline()` | permission denied |
+| A / B see only their own project and versions | 1 each |
+| A inserts a version into B's project (as A, and spoofing B's user_id) | denied |
+| A inserts a version into own project (restore) | ok |
+| A updates a project directly | denied |
+| `set_project_current_version` with B's version or B's project | `not_found` |
+| `set_project_current_version` own project + own version | ok |
+| anon reads projects | denied |
+
+Client: `AuthProvider` reads `get_build_pipeline()` once per signed-in user and exposes it as `useAuth().pipeline` (`'project' | 'legacy'`, null while unknown; errors fall back to `legacy`). Chat and Editor start using it in ticket 03. No DB seam tests (not an agreed seam); the RLS test script is in the session scratchpad, not the repo.
