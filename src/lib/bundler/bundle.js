@@ -21,6 +21,17 @@ import App from './src/App.jsx';
 createRoot(document.getElementById('root')).render(<HashRouter><App /></HashRouter>);
 `;
 
+// Output syntax level, so the site runs in older mobile browsers (Safari 14+).
+// The vendored libraries are built to the same level (scripts/build-vendor.js).
+export const TARGET = 'es2020';
+
+// Runs first in the document, written in ES5 so it works even where the app's own
+// code cannot parse: forwards uncaught errors to the page that hosts the preview
+// (shown to the user, and the input for the automatic repair step).
+const ERROR_REPORTER = `(function(){function send(m,s){try{parent.postMessage({type:'siteforge:runtime-error',message:String(m),stack:s?String(s):null},'*')}catch(e){}}
+addEventListener('error',function(e){send(e.message||(e.error&&e.error.message)||'Script error',e.error&&e.error.stack)});
+addEventListener('unhandledrejection',function(e){var r=e.reason;send((r&&r.message)||r,r&&r.stack)});})();`;
+
 function normalize(p) {
   const out = [];
   for (const part of p.split('/')) {
@@ -102,6 +113,7 @@ export function createBundler({ esbuild, loadVendor, tailwindRuntime }) {
         format: 'iife',
         jsx: 'automatic',
         minify: true,
+        target: TARGET,
         logLevel: 'silent',
         define: { 'process.env.NODE_ENV': '"production"' },
         plugins: [plugin],
@@ -118,6 +130,7 @@ export function createBundler({ esbuild, loadVendor, tailwindRuntime }) {
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<script>${ERROR_REPORTER}</script>
 <script>${inlineScript(tailwindRuntime)}</script>
 ${css ? `<style>${css}</style>` : ''}
 </head>

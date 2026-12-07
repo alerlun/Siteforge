@@ -41,6 +41,7 @@ const common = {
   bundle: true,
   format: 'esm',
   minify: true,
+  target: 'es2020', // keep in step with TARGET in src/lib/bundler/bundle.js
   define: { 'process.env.NODE_ENV': '"production"' },
   logLevel: 'warning',
 };

@@ -109,6 +109,33 @@ describe('bundle', () => {
     expect(result.errors[0].message).toContain('lucide-react');
   });
 
+  it('posts uncaught runtime errors to the parent page', async () => {
+    const { html } = await bundler.bundle({
+      ...project,
+      'src/pages/Home.jsx': `
+        export default function Home() { throw new Error('Home exploded'); }
+      `,
+    });
+    const messages = [];
+    const dom = new JSDOM(html, {
+      virtualConsole: new VirtualConsole(),
+      runScripts: 'dangerously',
+      url: 'https://preview.local/',
+      pretendToBeVisual: true,
+      beforeParse(window) {
+        window.performance.mark ??= () => {};
+        window.performance.measure ??= () => {};
+        // In jsdom the document is its own parent; collect what it posts.
+        window.addEventListener('message', (e) => messages.push(e.data));
+      },
+    });
+    await new Promise((r) => setTimeout(r, 100));
+    dom.window.close();
+    const runtime = messages.filter((m) => m?.type === 'siteforge:runtime-error');
+    expect(runtime.length).toBeGreaterThan(0);
+    expect(runtime.map((m) => m.message).join(' ')).toContain('Home exploded');
+  });
+
   it('reports an import of a project file that does not exist', async () => {
     const result = await bundler.bundle({
       ...project,

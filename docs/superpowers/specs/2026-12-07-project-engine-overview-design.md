@@ -10,7 +10,7 @@ Today every generation is a single-page marketing site for a local business. The
 
 ## Solution
 
-A new **project engine** replaces the HTML engine. The AI writes a small React + Vite + Tailwind project (several files, several pages). The browser builds it and shows a live preview. Chat edits change individual files. Sites can be published to `<name>.siteforge.app` (custom domain on Pro) or downloaded as a zip with clear instructions. Freelancers get per-client projects, a client preview link with comments, and project transfer. Lead scraping stays and becomes "Find clients".
+A new **project engine** replaces the HTML engine. The AI writes a small React + Vite + Tailwind project (several files, several pages). The browser builds it and shows a live preview. Chat edits change individual files. Sites can be published to `<name>.siteforge.one` (custom domain on Pro) or downloaded as a zip with clear instructions. Freelancers get per-client projects, a client preview link with comments, and project transfer. Lead scraping stays and becomes "Find clients".
 
 ## Decisions (settled in the grilling session, 2026-12-07)
 
@@ -22,7 +22,7 @@ A new **project engine** replaces the HTML engine. The AI writes a small React +
 | Q5, Q6 | Two modes. **Business mode** (the chat started from a lead) keeps today's proven locked marketing-site prompt. **Free mode** (no lead) is fully open. |
 | Q7 | Free mode style: if the prompt or brief describes a style, it wins; otherwise a random preset is a starting point, not a constraint. |
 | Q11 | Engine: real multi-file React + Vite + Tailwind project, built and previewed in the browser; chat edits change files. |
-| Q12, Q19 | One-click publish to `*.siteforge.app` via Vercel for Platforms (wildcard subdomain, custom domains via API). Static build uploaded; no build servers. Download also available. |
+| Q12, Q19 | One-click publish to `*.siteforge.one` via Vercel for Platforms (wildcard subdomain, custom domains via API). Static build uploaded; no build servers. Download also available. |
 | Q13 | Freelancer v1: projects per client, shareable preview link with feedback, hand-over to the client. White-label and invoicing later. |
 | Q14 | Lead scraping stays, repositioned as "Find clients". |
 | Q15, Q18, Q34 | Pro is 29.99 USD/month. Target ≥ 70 % gross margin per paid plan (API cost of a full allowance plus Google Places ≤ 30 % of price, after Stripe fees). Pro allowance **2,200,000** credits/month, Free **200,000**. Sonnet builds; Haiku handles small edits and classification. |
@@ -43,7 +43,7 @@ A new **project engine** replaces the HTML engine. The AI writes a small React +
 ## Phases
 
 1. **Engine** — project engine, in-browser build and preview, chat edits on files, element select in the Editor, version history, generalised brief card, new credit allowances, single-file HTML download of the built preview. Spec: `2026-12-07-project-engine-phase1-design.md`. The HTML engine is removed at the end of this phase once verified.
-2. **Publish and download** — Vercel for Platforms publishing on `*.siteforge.app`, custom domains (Pro), badge (Free), zip download with source + `dist/` + README, help page.
+2. **Publish and download** — Vercel for Platforms publishing on `*.siteforge.one`, custom domains (Pro), badge (Free), zip download with source + `dist/` + README, help page.
 3. **Content** — raised image limits and copying images into projects, contact forms with submissions and e-mail, file tree and Pro code editing.
 4. **Freelancer** — projects per client, client preview link with element comments, comment → change request, project transfer, "Find clients" framing of Leads.
 

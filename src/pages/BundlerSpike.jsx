@@ -11,7 +11,17 @@ export default function BundlerSpike() {
   const [timings, setTimings] = useState([]);
   const [errors, setErrors] = useState(null);
   const [url, setUrl] = useState(null);
+  const [runtimeErrors, setRuntimeErrors] = useState([]);
   const urlRef = useRef(null);
+
+  // Uncaught errors inside the preview, posted by the bundler's error reporter.
+  useEffect(() => {
+    const onMessage = (e) => {
+      if (e.data?.type === 'siteforge:runtime-error') setRuntimeErrors((list) => [...list, e.data]);
+    };
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -52,6 +62,10 @@ export default function BundlerSpike() {
       <div className="font-mono text-xs space-y-1">
         <div className="font-bold">Bundler spike (ticket 01)</div>
         {timings.map(([k, v]) => <div key={k}>{k}: {v}</div>)}
+        <div className="text-muted break-all">{navigator.userAgent}</div>
+        {runtimeErrors.map((e, i) => (
+          <div key={`r${i}`} className="text-accent break-all">runtime: {e.message}{e.stack ? ` | ${e.stack.split('\n').slice(0, 3).join(' | ')}` : ''}</div>
+        ))}
         {errors && errors.map((e, i) => (
           <div key={i} className="text-accent">{e.file ? `${e.file}:${e.line} ` : ''}{e.message}</div>
         ))}
