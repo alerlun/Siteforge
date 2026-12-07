@@ -1,0 +1,8 @@
+{
+  "react": "react.js",
+  "react/jsx-runtime": "react-jsx-runtime.js",
+  "react-dom": "react-dom.js",
+  "react-dom/client": "react-dom-client.js",
+  "react-router-dom": "react-router-dom.js",
+  "framer-motion": "framer-motion.js"
+}

@@ -1,0 +1,444 @@
+// generate-project — builds a multi-file React + Tailwind project (phase-1 spec,
+// "Build flow"): a plan call, then parallel file-writing calls, then server-side
+// validation. Streams SSE like generate-site; pre-stream failures are plain JSON.
+//
+// The handler takes its dependencies (Supabase service-role client, Anthropic fetch,
+// rate limiter) as arguments so it can be tested as a black box (handler.test.ts).
+// index.ts wires the real ones.
+import { corsHeaders } from '../_shared/cors.ts';
+import { readBoundedJson, errorResponse, fromHttpError, clientIp, HttpError } from '../_shared/guards.ts';
+import { generateProjectSchema, type GenerateOptions } from '../_shared/validation.ts';
+import { STYLE_PRESETS } from '../_shared/style-presets.ts';
+import { LANGUAGES } from '../_shared/generator-options.ts';
+import estimateConfig from '../_shared/project-estimate.json' with { type: 'json' };
+import libraries from '../_shared/project-libraries.json' with { type: 'json' };
+
+// deno-lint-ignore no-explicit-any
+type SupabaseLike = any;
+
+export interface HandlerDeps {
+  supabase: SupabaseLike;
+  anthropicFetch: typeof fetch;
+  apiKey: string;
+  // Returns a 429 response when the key is over its limit, otherwise null.
+  rateLimit: (key: string) => Promise<Response | null>;
+  model?: string;
+}
+
+const MAX_BODY_BYTES = 64 * 1024;
+const DEFAULT_MODEL = 'claude-sonnet-4-6';
+const ANTHROPIC_VERSION = '2023-06-01';
+const BUILD = estimateConfig.build;
+const ALLOWED_LIBRARIES = Object.keys(libraries);
+
+// ─── Credits ────────────────────────────────────────────────────────────────
+
+interface CreditRates { inRate: number; outRate: number; margin: number }
+interface TokenUsage {
+  input_tokens: number;
+  output_tokens: number;
+  cache_read_input_tokens?: number;
+  cache_creation_input_tokens?: number;
+}
+
+async function getCreditRates(supabase: SupabaseLike): Promise<CreditRates> {
+  const { data } = await supabase.from('config').select('key, value')
+    .in('key', ['credit_in_rate', 'credit_out_rate', 'credit_margin']);
+  const m = new Map<string, string>((data ?? []).map((r: { key: string; value: string }) => [r.key, r.value]));
+  return {
+    inRate: parseFloat(m.get('credit_in_rate') ?? '1'),
+    outRate: parseFloat(m.get('credit_out_rate') ?? '5'),
+    margin: parseFloat(m.get('credit_margin') ?? '1.1'),
+  };
+}
+
+// Same formula as generate-site: cache writes 2x, cache reads 0.1x the input rate.
+function computeCredits(u: TokenUsage, r: CreditRates): number {
+  const input = u.input_tokens * r.inRate
+    + (u.cache_creation_input_tokens ?? 0) * r.inRate * 2
+    + (u.cache_read_input_tokens ?? 0) * r.inRate * 0.1;
+  // Rounded to 6 decimals first: 205500 * 1.1 is 226050.00000000003 in floating point,
+  // which Math.ceil would turn into one extra credit.
+  return Math.ceil(Number(((input + u.output_tokens * r.outRate) * r.margin).toFixed(6)));
+}
+
+// Keep in sync with estimateCredits('projectBuild') in src/lib/credits.js; both read
+// _shared/project-estimate.json.
+export function projectBuildEstimate(rates: CreditRates, historyChars: number): number {
+  return computeCredits({
+    input_tokens: BUILD.baseInputTokens + Math.ceil(historyChars / BUILD.textCharsPerToken)
+      + BUILD.fileGroups * BUILD.fileGroupInputTokens,
+    output_tokens: BUILD.planOutputTokens + BUILD.fileGroups * BUILD.fileGroupOutputTokens,
+  }, rates);
+}
+
+function addUsage(total: TokenUsage, u: TokenUsage): void {
+  total.input_tokens += u.input_tokens ?? 0;
+  total.output_tokens += u.output_tokens ?? 0;
+  total.cache_read_input_tokens = (total.cache_read_input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0);
+  total.cache_creation_input_tokens = (total.cache_creation_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0);
+}
+
+// ─── Prompts ────────────────────────────────────────────────────────────────
+
+const PROJECT_RULES = `TECHNICAL RULES (the project is built in the browser; break one and it does not run):
+- React 18 function components in .jsx files, ES modules. Every file lives under src/.
+- src/App.jsx default-exports App, which renders the pages with <Routes> and <Route> from react-router-dom. The entry file already wraps App in a HashRouter: never add a Router yourself.
+- Pages go in src/pages/, shared components in src/components/, content data in src/data/.
+- Imports: relative paths to the project's own files (with the file extension), or ONLY these libraries: ${ALLOWED_LIBRARIES.filter((l) => !l.includes('/')).join(', ')}. No icon libraries, no other packages.
+- Styling: Tailwind CSS utility classes only (Tailwind v4, applied at runtime). Use arbitrary values like bg-[#1c1917] or font-[Fraunces] for the design system. An optional src/index.css may hold @import url(...) for Google Fonts and a few base styles; import it from App.jsx.
+- No external images and no image URLs: use gradients, shapes, typography and coloured blocks instead.
+- No emojis anywhere.
+- Navigation between pages with <Link> or <NavLink>; every page reachable from the navigation.
+- Fully responsive (320px to 1440px), mobile-first.`;
+
+const TONE_PROMPTS: Record<string, string> = {
+  professional: 'Professional: precise, confident, trustworthy.',
+  friendly: 'Friendly: warm and welcoming, plain words, second person.',
+  luxurious: 'Luxurious: refined, understated, exclusive.',
+  playful: 'Playful: light, witty and energetic, but clear.',
+};
+
+function briefText(options: GenerateOptions | null | undefined): string {
+  const preset = STYLE_PRESETS.find((p) => p.id === options?.styleId);
+  const fallback = STYLE_PRESETS[Math.floor(Math.random() * STYLE_PRESETS.length)];
+  const parts = [
+    preset
+      ? `STYLE (chosen by the user): ${preset.name}. Colors: ${preset.palette}. Type: ${preset.typography}. Layout: ${preset.layout}.`
+      : `STYLE: if the request describes a style, follow it. Otherwise start from this preset: ${fallback.name}. Colors: ${fallback.palette}. Type: ${fallback.typography}. Layout: ${fallback.layout}.`,
+  ];
+  if (options?.brandColor) parts.push(`BRAND COLOR: use ${options.brandColor} as the accent colour.`);
+  if (options?.tone && TONE_PROMPTS[options.tone]) parts.push(`TONE OF VOICE: ${TONE_PROMPTS[options.tone]}`);
+  const lang = LANGUAGES.find((l) => l.code === options?.language);
+  parts.push(lang
+    ? `LANGUAGE: write every visible word in ${lang.name} (${lang.nativeName}).`
+    : 'LANGUAGE: write every visible word in the language of the request.');
+  return parts.join('\n');
+}
+
+const PLAN_SYSTEM = `You are a senior product designer and React developer planning a multi-page website for a freelancer or small business. The site will be written by other developers from your plan, file by file, so the plan must be precise.
+
+${PROJECT_RULES}
+
+Free mode: there is no fixed section list. Choose pages and sections that suit the request (a portfolio needs work samples, an about section and contact details; an event needs date, place and programme; and so on). 2 to 5 pages.
+
+Return ONLY a JSON object, no markdown, no commentary:
+{
+  "title": "short site title",
+  "designSystem": "palette (hex values), fonts, spacing, radius, motion: concrete enough that every file looks consistent",
+  "pages": [{ "route": "/", "name": "Home" }],
+  "files": [{ "path": "src/App.jsx", "purpose": "what it renders", "exports": "default export and props, e.g. default ProjectCard({ title, year, tags })" }]
+}
+List every file the site needs, including src/App.jsx, at most 14 files. Keep data (texts, project lists) in src/data/ files.`;
+
+function fileSystemPrompt(): string {
+  return `You are a senior React developer writing files for a planned multi-page website. Follow the plan's design system exactly so every file looks consistent, and respect the exports and props of every planned file you import.
+
+${PROJECT_RULES}
+
+Write real, specific copy, never lorem ipsum. Write each requested file in full.
+
+OUTPUT FORMAT: for every requested file, exactly:
+<<<FILE path/of/file.jsx>>>
+(complete file content)
+<<<END>>>
+Nothing before, between or after the files: no markdown fences, no commentary.`;
+}
+
+// ─── Anthropic ──────────────────────────────────────────────────────────────
+
+async function callClaude(
+  deps: HandlerDeps,
+  system: string,
+  user: string,
+  maxTokens: number,
+  temperature: number,
+): Promise<{ text: string; usage: TokenUsage }> {
+  const res = await deps.anthropicFetch('https://api.anthropic.com/v1/messages', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'x-api-key': deps.apiKey,
+      'anthropic-version': ANTHROPIC_VERSION,
+    },
+    body: JSON.stringify({
+      model: deps.model ?? DEFAULT_MODEL,
+      max_tokens: maxTokens,
+      temperature,
+      system,
+      messages: [{ role: 'user', content: user }],
+      stream: true,
+    }),
+  });
+  if (!res.ok) throw new Error(`anthropic_error: ${res.status} ${await res.text()}`);
+
+  // Streamed so the worker receives data continuously (see generate-site).
+  const reader = res.body!.getReader();
+  const dec = new TextDecoder();
+  let buf = '';
+  let text = '';
+  const usage: TokenUsage = { input_tokens: 0, output_tokens: 0 };
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buf += dec.decode(value, { stream: true });
+    const lines = buf.split('\n');
+    buf = lines.pop() ?? '';
+    for (const line of lines) {
+      if (!line.startsWith('data: ')) continue;
+      // deno-lint-ignore no-explicit-any
+      let ev: any;
+      try { ev = JSON.parse(line.slice(6)); } catch { continue; }
+      if (ev.type === 'message_start') {
+        const u = ev.message?.usage ?? {};
+        usage.input_tokens = u.input_tokens ?? 0;
+        usage.cache_creation_input_tokens = u.cache_creation_input_tokens ?? 0;
+        usage.cache_read_input_tokens = u.cache_read_input_tokens ?? 0;
+      } else if (ev.type === 'content_block_delta' && ev.delta?.type === 'text_delta') {
+        text += ev.delta.text ?? '';
+      } else if (ev.type === 'message_delta' && ev.usage) {
+        usage.output_tokens = ev.usage.output_tokens ?? 0;
+      }
+    }
+  }
+  return { text, usage };
+}
+
+// ─── Plan, files, validation ────────────────────────────────────────────────
+
+interface Plan {
+  title: string;
+  designSystem: string;
+  pages: Array<{ route: string; name: string }>;
+  files: Array<{ path: string; purpose?: string; exports?: string }>;
+}
+
+function generationFailed(detail: string): HttpError {
+  return new HttpError(502, 'generation_failed', detail);
+}
+
+function parsePlan(text: string): Plan {
+  const start = text.indexOf('{');
+  const end = text.lastIndexOf('}');
+  // deno-lint-ignore no-explicit-any
+  let plan: any;
+  try { plan = JSON.parse(text.slice(start, end + 1)); } catch { throw generationFailed('The plan was not valid JSON.'); }
+  if (!Array.isArray(plan?.files) || !plan.files.length) throw generationFailed('The plan listed no files.');
+  const files = plan.files.filter((f: unknown) => typeof (f as { path?: unknown })?.path === 'string');
+  return {
+    title: String(plan.title ?? '').slice(0, 120),
+    designSystem: String(plan.designSystem ?? ''),
+    pages: Array.isArray(plan.pages) ? plan.pages : [],
+    files,
+  };
+}
+
+// Splits the planned files into at most BUILD.fileGroups groups of similar size.
+function groupFiles(paths: string[]): string[][] {
+  const n = Math.min(BUILD.fileGroups, paths.length);
+  const groups: string[][] = Array.from({ length: n }, () => []);
+  paths.forEach((p, i) => groups[i % n].push(p));
+  return groups;
+}
+
+const FILE_BLOCK_RE = /<<<FILE\s+([^>\s]+)\s*>>>\r?\n([\s\S]*?)\r?\n?<<<END>>>/g;
+
+function parseFiles(text: string): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const m of text.matchAll(FILE_BLOCK_RE)) out.set(m[1].trim(), m[2]);
+  return out;
+}
+
+const PATH_RE = /^src\/(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*\.(?:jsx|js|css)$/;
+const IMPORT_RES = [
+  /\bimport\s+[^'"]*?\bfrom\s*['"]([^'"]+)['"]/g,
+  /\bimport\s*['"]([^'"]+)['"]/g,
+  /\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)/g,
+  /\brequire\s*\(\s*['"]([^'"]+)['"]\s*\)/g,
+  /\bexport\s+[^'"]*?\bfrom\s*['"]([^'"]+)['"]/g,
+];
+
+function invalidOutput(detail: string): HttpError {
+  return new HttpError(502, 'invalid_output', detail);
+}
+
+// Rejects files outside src/ and imports outside the library whitelist.
+function validateFiles(files: Record<string, string>): void {
+  if (!files['src/App.jsx']) throw invalidOutput('The project has no src/App.jsx.');
+  for (const [path, src] of Object.entries(files)) {
+    if (!PATH_RE.test(path)) throw invalidOutput(`File path not allowed: "${path}".`);
+    if (path.endsWith('.css')) continue;
+    for (const re of IMPORT_RES) {
+      for (const m of src.matchAll(re)) {
+        const spec = m[1];
+        if (spec.startsWith('./') || spec.startsWith('../')) continue;
+        if (!ALLOWED_LIBRARIES.includes(spec)) {
+          throw invalidOutput(`${path} imports "${spec}", which is not allowed. Allowed libraries: ${ALLOWED_LIBRARIES.join(', ')}.`);
+        }
+      }
+    }
+  }
+}
+
+// ─── Handler ────────────────────────────────────────────────────────────────
+
+export function createHandler(deps: HandlerDeps) {
+  return async function handle(req: Request): Promise<Response> {
+    if (req.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders });
+    try {
+      const token = (req.headers.get('Authorization') ?? '').replace(/^Bearer\s+/i, '');
+      if (!token) return errorResponse(401, 'Unauthorized');
+      const { data: auth, error: authErr } = await deps.supabase.auth.getUser(token);
+      const user = auth?.user;
+      if (authErr || !user) return errorResponse(401, 'Unauthorized');
+
+      const ipBlocked = await deps.rateLimit(clientIp(req));
+      if (ipBlocked) return ipBlocked;
+      const userBlocked = await deps.rateLimit(user.id);
+      if (userBlocked) return userBlocked;
+
+      const parsed = generateProjectSchema.safeParse(await readBoundedJson(req, MAX_BODY_BYTES));
+      if (!parsed.success) return errorResponse(400, 'invalid_input', parsed.error.flatten());
+      const { prompt, options, history, sessionId } = parsed.data;
+
+      const supabase = deps.supabase;
+      const { data: profile } = await supabase.from('profiles').select('*').eq('id', user.id).maybeSingle();
+      if (!profile) return errorResponse(404, 'profile_not_found');
+
+      const rates = await getCreditRates(supabase);
+      const historyChars = (history ?? []).reduce((n, m) => n + m.content.length, 0);
+      const estimate = projectBuildEstimate(rates, historyChars);
+      const balance = Number(profile.credit_balance ?? 0);
+      const insufficient = () => new Response(
+        JSON.stringify({ error: 'insufficient_credits', balance, estimate }),
+        { status: 402, headers: { ...corsHeaders, 'Content-Type': 'application/json' } },
+      );
+      if (balance < estimate) return insufficient();
+
+      const { data: reservationId, error: reserveErr } = await supabase.rpc('reserve_credits', {
+        p_user_id: user.id, p_amount: estimate, p_action: 'generation',
+      });
+      if (reserveErr) throw new Error(`reserve_credits: ${reserveErr.message}`);
+      if (!reservationId) return insufficient();
+
+      // ── SSE ──
+      const enc = new TextEncoder();
+      const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
+      const writer = writable.getWriter();
+      const sse = async (obj: unknown) => {
+        try { await writer.write(enc.encode(`data: ${JSON.stringify(obj)}\n\n`)); } catch { /* client gone */ }
+      };
+      const hb = setInterval(() => { void sse({ type: 'heartbeat' }); }, 5_000);
+
+      (async () => {
+        const total: TokenUsage = { input_tokens: 0, output_tokens: 0 };
+        let settled = false;
+        try {
+          void sse({ type: 'progress', mode: 'project', step: 'plan', pct: 2 });
+          const historyText = (history ?? [])
+            .filter((m) => m.role === 'user' || m.role === 'assistant')
+            .map((m) => `${m.role === 'user' ? 'User' : 'Assistant'}: ${m.content}`).join('\n');
+          const request = `${historyText ? `EARLIER IN THIS CHAT:\n${historyText}\n\n` : ''}REQUEST:\n${prompt}\n\n${briefText(options)}`;
+
+          const planCall = await callClaude(deps, PLAN_SYSTEM, request, BUILD.planOutputTokens, 0.9);
+          addUsage(total, planCall.usage);
+          const plan = parsePlan(planCall.text);
+
+          const groups = groupFiles([...new Set(plan.files.map((f) => f.path))]);
+          void sse({ type: 'progress', step: 'files', pct: 15, files: plan.files.map((f) => f.path) });
+          const planText = JSON.stringify(plan, null, 2);
+          const written: Record<string, string> = {};
+          let groupsDone = 0;
+          await Promise.all(groups.map(async (group) => {
+            const call = await callClaude(
+              deps, fileSystemPrompt(),
+              `${request}\n\nPLAN:\n${planText}\n\nWRITE THESE FILES: ${group.join(', ')}`,
+              BUILD.fileGroupOutputTokens, 0.7,
+            );
+            addUsage(total, call.usage);
+            const files = parseFiles(call.text);
+            for (const path of group) {
+              const src = files.get(path);
+              if (src === undefined) throw generationFailed(`The model did not write ${path}.`);
+              written[path] = src;
+            }
+            groupsDone++;
+            void sse({ type: 'progress', step: 'file', pct: 15 + Math.round((groupsDone / groups.length) * 75), written: group });
+          }));
+
+          void sse({ type: 'progress', step: 'assemble', pct: 95 });
+          const files: Record<string, string> = {};
+          for (const f of plan.files) files[f.path] = written[f.path];
+          validateFiles(files);
+
+          // ── Chat session ──
+          let resolvedSessionId: string | null = null;
+          if (sessionId) {
+            const { data: ex } = await supabase.from('chat_sessions').select('id')
+              .eq('id', sessionId).eq('user_id', user.id).maybeSingle();
+            if (ex) resolvedSessionId = ex.id;
+          }
+          if (!resolvedSessionId) {
+            const { data: created } = await supabase.from('chat_sessions')
+              .insert({ user_id: user.id, title: (plan.title || prompt).slice(0, 60), options: options ?? null })
+              .select('id').single();
+            resolvedSessionId = created?.id ?? null;
+          } else {
+            await supabase.from('chat_sessions').update({ updated_at: new Date().toISOString() }).eq('id', resolvedSessionId);
+          }
+
+          // ── Project + first version ──
+          const { data: project, error: projectErr } = await supabase.from('projects').insert({
+            user_id: user.id, session_id: resolvedSessionId, title: plan.title || null,
+            mode: 'free', options: options ?? null, status: 'pending',
+          }).select().single();
+          if (projectErr) throw new Error(projectErr.message);
+          const { data: version, error: versionErr } = await supabase.from('project_versions').insert({
+            project_id: project.id, user_id: user.id, files, label: 'Original',
+          }).select('id').single();
+          if (versionErr) throw new Error(versionErr.message);
+          await supabase.from('projects').update({ current_version_id: version.id }).eq('id', project.id);
+
+          // ── Settle to the real cost ──
+          const creditsUsed = computeCredits(total, rates);
+          const { error: settleErr } = await supabase.rpc('settle_credits', {
+            p_ledger_id: reservationId,
+            p_credits: creditsUsed,
+            p_input_tokens: total.input_tokens,
+            p_output_tokens: total.output_tokens,
+            p_cache_write_tokens: total.cache_creation_input_tokens ?? 0,
+            p_cache_read_tokens: total.cache_read_input_tokens ?? 0,
+            p_site_id: null,
+          });
+          if (settleErr) console.error('[generate-project] settle_credits failed:', reservationId, settleErr.message);
+          else settled = true;
+
+          await sse({
+            type: 'result', projectId: project.id, versionId: version.id, files, mode: 'free',
+            title: plan.title, sessionId: resolvedSessionId, creditsUsed,
+          });
+        } catch (err) {
+          console.error('[generate-project] build failed:', err instanceof Error ? err.message : String(err));
+          if (!settled) {
+            const { error: refundErr } = await supabase.rpc('refund_credits', { p_ledger_id: reservationId });
+            if (refundErr) console.error('[generate-project] refund_credits failed:', reservationId, refundErr.message);
+          }
+          if (err instanceof HttpError) {
+            await sse({ type: 'error', error: err.code, detail: err.detail, status: err.status });
+          } else {
+            await sse({ type: 'error', error: 'Generation failed. Please try again.', status: 502 });
+          }
+        } finally {
+          clearInterval(hb);
+          try { await writer.close(); } catch { /* already closed */ }
+        }
+      })();
+
+      return new Response(readable, {
+        headers: { ...corsHeaders, 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', 'X-Accel-Buffering': 'no' },
+      });
+    } catch (err) {
+      return fromHttpError(err);
+    }
+  };
+}

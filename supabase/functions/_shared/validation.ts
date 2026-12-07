@@ -58,6 +58,20 @@ export const generateSiteSchema = z.object({
 });
 export type GenerateSiteInput = z.infer<typeof generateSiteSchema>;
 
+// generate-project (phase-1 spec, "API contract"). Ticket 03 builds free-mode projects;
+// leadId, projectId, repair and target arrive with later tickets.
+export const generateProjectSchema = z.object({
+  prompt: z.string().trim().min(1).max(4000),
+  options: generateOptionsSchema.optional().nullable(),
+  sessionId: z.string().uuid().optional().nullable(),
+  history: z
+    .array(z.object({ role: z.enum(['user', 'assistant', 'system']), content: z.string().max(4000) }))
+    .max(40)
+    .optional()
+    .nullable(),
+});
+export type GenerateProjectInput = z.infer<typeof generateProjectSchema>;
+
 // extract-brief: one chat message to read; hasSite = a site is already on screen.
 export const extractBriefSchema = z.object({
   prompt: z.string().trim().min(1).max(4000),
