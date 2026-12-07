@@ -10,12 +10,30 @@ Spec: `docs/superpowers/specs/2026-12-07-project-engine-phase1-design.md` (paren
 
 - [x] Test setup proposed and approved by the user before any install
 - [x] Bundler seam tests (Vitest): valid multi-page project → one HTML document with the compiled app; each hash route renders its page; syntax error → error naming the file; non-whitelisted import → error
-- [ ] Sample project previews in the sandboxed iframe on the deployed CSP (checked in a Vercel preview deploy), no third-party origins added
-- [ ] Measured and written down under `## Comments`: download size, first-build and rebuild time on desktop and a phone
+- [x] Sample project previews in the sandboxed iframe on the deployed CSP (checked in a Vercel preview deploy), no third-party origins added
+- [x] Measured and written down under `## Comments`: download size, first-build and rebuild time on desktop and a phone
 - [x] If the spike fails, the fallback (self-hosted Sandpack bundler) is recorded here with the same `files → html | errors` interface, and the user decides before 03 starts
 - [x] `npm run build` passes
 
 ## Comments
+
+**2026-12-07 (update 3): preview confirmed on a real iPhone.**
+
+Vercel preview (commit ca70ac7), iOS 26.6.1 Safari: the sample portfolio renders in the sandboxed blob iframe, the same setup as the app. The spike page now also has diagnostic variants (A: blob + sandbox as in the app, B: srcdoc, C: blob without sandbox, D: tiny document); each reports whether its document started and how much React rendered into `#root`, and the page lists CSP violations. iPhone: A and C render (`#root` 635 chars, same as desktop), no CSP violations. B fails only because react-router cannot parse `about:srcdoc`, so srcdoc is not an option. Not fully explained: the previous deploy (dcfa786, same CSP) was reported blank; nothing in the preview path changed since, so it was most likely a stale page.
+
+Measurements (Sucrase bundler):
+
+| | desktop (local prod build, headless) | iPhone (iOS 26.6.1, Vercel preview) |
+|---|---|---|
+| library + Tailwind load | 5–15 ms (localhost) | 187–233 ms |
+| first build of the sample portfolio | 35–106 ms | 1255–1647 ms |
+| rebuild after a one-file edit | 4 ms | 9–13 ms |
+| bundled document | 766 KB | 766 KB |
+
+Download: spike chunk incl. Sucrase ~52 KB gzip; vendored libraries + Tailwind runtime ~234 KB gzip, fetched once from SiteForge's own origin. No WebAssembly. The first build on a phone takes ~1.5 s (cause not profiled); rebuilds are near-instant, so chat edits will feel fast.
+
+---
+
 
 **2026-12-07 (update 2): the blank iPhone preview was the CSP, not the bundler.**
 
