@@ -65,7 +65,7 @@ When I describe a site in the chat, SiteForge builds a real project: a handful o
 
 - **Project engine (new Edge Function, `generate-project`).** Owns build and edit for projects. Replaces `generate-site` and `edit-element` for the project pipeline. Reuses the shared modules for style presets, generator options (tone, sections, languages), language detection, site assets (`{{IMG:key}}` placeholders and URL swap), auth, guards, rate limiting and the credit reserve/settle RPCs.
 - **Project scaffold (shared, fixed, not AI-written).** `package.json`, Vite config, Tailwind setup, `index.html`, the entry file and a router shell are provided by the engine. The AI writes only the app's own components, pages, data files and styles. This saves output tokens and guarantees every project has the same build setup.
-- **In-browser bundler (new client module).** Pure interface: `files → { html } | { errors }`. Compiles JSX/TS with esbuild-wasm, resolves the whitelisted libraries from vendored ESM builds served from SiteForge's own origin (no npm CDN at runtime), applies Tailwind via the Tailwind browser runtime, and returns one self-contained HTML document. That document is used for the preview iframe (blob URL, as today) and for the single-file download. In development mode it also injects source locations (see element edits).
+- **In-browser bundler (new client module).** Pure interface: `files → { html } | { errors }`. Compiles each file's JSX/TS and imports to CommonJS with Sucrase (pure JavaScript; esbuild-wasm was dropped in ticket 01 because it crashes in Safari's WebAssembly engine), wires the files and the whitelisted libraries together with a small module loader inside the document, resolves the libraries from prebuilt CommonJS files served from SiteForge's own origin (no npm CDN at runtime), applies Tailwind via the Tailwind browser runtime, and returns one self-contained HTML document. The document starts with an error reporter that posts uncaught runtime errors to the host page. That document is used for the preview iframe (blob URL, as today) and for the single-file download. In development mode it also injects source locations (see element edits).
 - **Brief extraction (`extract-brief`, extended).** Also returns `siteType` (`business | portfolio | personal | event | other`) and type-specific fields. Still Haiku, free of credits, rate-limited.
 - **Chat and Editor pages.** Use the project pipeline when the caller's pipeline is `project`: show build progress, render the bundler output, list versions, restore, element select.
 
@@ -119,13 +119,13 @@ Response: `text/event-stream`, same transport as today, read by `callFunction()`
 
 ### CSP
 
-`vercel.json` needs `'wasm-unsafe-eval'` in `script-src` for esbuild-wasm. Vendored libraries and the Tailwind runtime are served from SiteForge's own origin, so no new third-party origins.
+No CSP change: the bundler is plain JavaScript, the preview document's scripts are inline (already allowed), and the vendored libraries and the Tailwind runtime are served from SiteForge's own origin.
 
 ## Testing Decisions
 
 - **Good tests check external behaviour only**: what goes in through the public interface and what comes out or is stored. No assertions on prompts' exact wording, internal helper calls or the order of private steps.
 - **Seam 1 — the `generate-project` handler as a black box** (`deno test`). The handler is exported as a function taking the request plus injected dependencies (an Anthropic `fetch` and a Supabase client). Tests stub Anthropic with canned plan/file/edit responses and use an in-memory fake for the handful of tables and RPCs it touches. Cases: build in business mode (lead) vs free mode; style precedence; files saved as a new version with label; image placeholders swapped for URLs; disallowed paths/imports rejected; credits reserved and settled to actual usage, refunded on failure; 402 before the stream when credits are short; edit classified small/large routes to the right model; SEARCH/REPLACE edit applied to one file leaves others untouched; unapplicable edit → `edit_failed` + refund; `NEW` in an existing chat creates a new project; repair touches only failing files.
-- **Seam 2 — the in-browser bundler** (Vitest, esbuild-wasm under Node). Cases: a valid multi-page project returns one HTML document containing the compiled app; hash routes render each page; a syntax error returns an error pointing at the file; a non-whitelisted import returns an error; development mode adds source-location attributes, production mode does not.
+- **Seam 2 — the in-browser bundler** (Vitest + jsdom). Cases: a valid multi-page project returns one HTML document containing the compiled app; hash routes render each page; a syntax error returns an error pointing at the file; a non-whitelisted import returns an error; development mode adds source-location attributes, production mode does not.
 - **No other seams.** File-operation application, prompt building and classification are covered through seam 1.
 - **Prior art:** none — the repo has no tests yet. The first `/tdd` ticket proposes the setup (Vitest for `src/`, `deno test` for `supabase/functions/`) and waits for the user's go, as `CLAUDE.md` requires.
 - Each ticket also ends with `npm run build` and a manual check in the browser.
@@ -136,7 +136,7 @@ Everything in phases 2–4: publishing and hosting, custom domains, badge, zip d
 
 ## Further Notes
 
-- **First ticket should be a spike** that proves the bundler choice in the real app: esbuild-wasm load time and size, the vendored libraries, Tailwind runtime output, and a preview inside the sandboxed iframe under the production CSP. If it fails, the fallback is a self-hosted Sandpack bundler; the bundler interface (`files → html | errors`) does not change.
+- **Ticket 01 (spike)** proved the bundler in the real app. esbuild-wasm was tried first and dropped (panics in Safari's WebAssembly engine, blank preview on iPhone); the shipped bundler uses Sucrase. The bundler interface (`files → html | errors`) did not change. Details in the ticket's comments.
 - The Edge Function wall-clock limit is the reason for the two-stage parallel build; the plan's file grouping should keep each call well under it.
 - Supabase Edge Functions are deployed individually (`supabase functions deploy generate-project`); `extract-brief` must be redeployed after its change.
 - The credit numbers and margin reasoning are in the parent spec's Economics section.

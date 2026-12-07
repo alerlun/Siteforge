@@ -11,11 +11,19 @@ Spec: `docs/superpowers/specs/2026-12-07-project-engine-phase1-design.md` (paren
 - [x] Test setup proposed and approved by the user before any install
 - [x] Bundler seam tests (Vitest): valid multi-page project → one HTML document with the compiled app; each hash route renders its page; syntax error → error naming the file; non-whitelisted import → error
 - [ ] Sample project previews in the sandboxed iframe on the deployed CSP (checked in a Vercel preview deploy), no third-party origins added
-- [ ] Measured and written down under `## Comments`: esbuild-wasm download size, first-build and rebuild time on desktop and a mid-range phone
+- [ ] Measured and written down under `## Comments`: download size, first-build and rebuild time on desktop and a phone
 - [x] If the spike fails, the fallback (self-hosted Sandpack bundler) is recorded here with the same `files → html | errors` interface, and the user decides before 03 starts
 - [x] `npm run build` passes
 
 ## Comments
+
+**2026-12-07 (update 2): the blank iPhone preview was the CSP, not the bundler.**
+
+With the Sucrase bundler the iPhone was still blank (iOS 26.6.1: libs 187 ms, first build 1255 ms, rebuild 9 ms, document 766 KB). Playwright WebKit with the real `vercel.json` headers reproduced it: `Refused to load blob:… because it does not appear in the frame-ancestors directive`. A blob document inherits the app's CSP, and WebKit applies the inherited `frame-ancestors 'none'` to the blob iframe (Chromium does not). With `frame-ancestors 'self'` WebKit renders the preview; other sites still cannot frame SiteForge.
+
+This also affects today's Chat and Editor previews (same blob + sandbox iframe), so they are most likely blank on iPhone in production now. The fix ships with this branch.
+
+---
 
 **2026-12-07 (update): esbuild-wasm replaced by Sucrase + a small CommonJS loader.**
 
