@@ -2,28 +2,29 @@
 // document, or a list of build errors. The same document is the preview (blob URL)
 // and the single-file download.
 //
+// Plain JavaScript, no WebAssembly: Sucrase turns each file's JSX/TypeScript and
+// imports into CommonJS, and a tiny module loader in the document wires the files
+// and the prebuilt whitelisted libraries together. (esbuild-wasm crashed inside
+// Safari's WebAssembly engine; see ticket 01.)
+//
 // Environment-specific pieces are injected so the same code runs in the browser and
 // under Node in tests:
-//   esbuild         an esbuild(-wasm) API object with build()
-//   loadVendor      async (specifier) => source of the prebuilt whitelisted library
+//   loadVendor      async (specifier) => CommonJS source of a whitelisted library
 //   tailwindRuntime source of the Tailwind browser runtime
-import { isWhitelisted, REACT_CORE } from './whitelist.js';
+import { transform } from 'sucrase';
+import { isWhitelisted } from './whitelist.js';
 
-const ENTRY = 'siteforge:entry';
+const ENTRY = 'siteforge/entry.jsx';
 const SOURCE_EXTENSIONS = ['', '.jsx', '.js', '.tsx', '.ts', '/index.jsx', '/index.js'];
-const LOADERS = { jsx: 'jsx', js: 'jsx', tsx: 'tsx', ts: 'ts', css: 'css', json: 'json' };
+const ALLOWED = 'react, react-dom, react-router-dom, framer-motion';
 
 // Fixed scaffold: mounts the AI-written App inside a hash router.
 const ENTRY_SOURCE = `
 import { createRoot } from 'react-dom/client';
 import { HashRouter } from 'react-router-dom';
-import App from './src/App.jsx';
+import App from '../src/App.jsx';
 createRoot(document.getElementById('root')).render(<HashRouter><App /></HashRouter>);
 `;
-
-// Output syntax level, so the site runs in older mobile browsers (Safari 14+).
-// The vendored libraries are built to the same level (scripts/build-vendor.js).
-export const TARGET = 'es2020';
 
 // Runs first in the document, written in ES5 so it works even where the app's own
 // code cannot parse: forwards uncaught errors to the page that hosts the preview
@@ -31,6 +32,15 @@ export const TARGET = 'es2020';
 const ERROR_REPORTER = `(function(){function send(m,s){try{parent.postMessage({type:'siteforge:runtime-error',message:String(m),stack:s?String(s):null},'*')}catch(e){}}
 addEventListener('error',function(e){send(e.message||(e.error&&e.error.message)||'Script error',e.error&&e.error.stack)});
 addEventListener('unhandledrejection',function(e){var r=e.reason;send((r&&r.message)||r,r&&r.stack)});})();`;
+
+// CommonJS loader. Each module is defined with its own specifier -> module-id table,
+// resolved at bundle time, so nothing is resolved at run time.
+const LOADER = `var defs={},cache={};
+function def(id,deps,fn){defs[id]={deps:deps,fn:fn};}
+function req(id){var c=cache[id];if(c)return c.exports;var d=defs[id];if(!d)throw new Error('Module not found: '+id);
+var m={exports:{}};cache[id]=m;d.fn.call(m.exports,m,m.exports,function(s){var t=d.deps[s];if(t===undefined)throw new Error('Cannot resolve "'+s+'" from '+id);return req(t);});return m.exports;}`;
+
+const REQUIRE_RE = /\brequire\((['"])([^'"\n]+)\1\)/g;
 
 function normalize(p) {
   const out = [];
@@ -47,9 +57,13 @@ function dirname(p) {
   return i < 0 ? '' : p.slice(0, i);
 }
 
-function loaderFor(p) {
-  const ext = p.slice(p.lastIndexOf('.') + 1);
-  return LOADERS[ext] ?? 'jsx';
+function extension(p) {
+  const i = p.lastIndexOf('.');
+  return i < 0 ? '' : p.slice(i + 1);
+}
+
+function requiresIn(code) {
+  return [...new Set([...code.matchAll(REQUIRE_RE)].map((m) => m[2]))];
 }
 
 // Inline <script> content must not close the tag early.
@@ -57,73 +71,91 @@ function inlineScript(src) {
   return src.replace(/<\/script/gi, '<\\/script');
 }
 
-function toErrors(failure) {
-  const list = failure?.errors?.length ? failure.errors : [{ text: String(failure?.message ?? failure) }];
-  return list.map((e) => ({
-    file: e.location?.file?.replace(/^project:/, '') ?? null,
-    line: e.location?.line ?? null,
-    column: e.location?.column ?? null,
-    message: e.text,
-  }));
+function compile(id, source) {
+  const ext = extension(id);
+  if (ext === 'json') return `module.exports = ${source};`;
+  const transforms = ext === 'ts' || ext === 'tsx' ? ['typescript', 'jsx', 'imports'] : ['jsx', 'imports'];
+  return transform(source, { transforms, jsxRuntime: 'automatic', production: true, filePath: id }).code;
 }
 
-export function createBundler({ esbuild, loadVendor, tailwindRuntime }) {
+export function createBundler({ loadVendor, tailwindRuntime }) {
   async function bundle(files) {
-    const sources = {};
+    const sources = { [ENTRY]: ENTRY_SOURCE };
     for (const [p, content] of Object.entries(files)) sources[normalize(p)] = content;
 
-    const resolveProject = (spec, importerDir) => {
-      const base = normalize(`${importerDir}/${spec}`);
+    const resolveProject = (spec, fromId) => {
+      const base = normalize(`${dirname(fromId)}/${spec}`);
       return SOURCE_EXTENSIONS.map((ext) => base + ext).find((c) => c in sources);
     };
 
-    const plugin = {
-      name: 'siteforge-project',
-      setup(build) {
-        build.onResolve({ filter: /.*/ }, (args) => {
-          if (args.path === ENTRY) return { path: ENTRY, namespace: 'entry' };
-          if (isWhitelisted(args.path)) return { path: args.path, namespace: 'vendor' };
-          if (args.path === REACT_CORE && args.namespace === 'vendor') return { path: args.path, namespace: 'vendor' };
-          if (args.path.startsWith('.') && args.namespace !== 'vendor') {
-            const importerDir = args.namespace === 'project' ? dirname(args.importer) : '';
-            const found = resolveProject(args.path, importerDir);
-            if (found) return { path: found, namespace: 'project' };
-            return { errors: [{ text: `File not found: "${args.path}"` }] };
-          }
-          return { errors: [{ text: `Import "${args.path}" is not allowed. Allowed libraries: react, react-dom, react-router-dom, framer-motion.` }] };
+    // 1. Compile the project's module graph from the entry, collecting all errors.
+    const modules = new Map();
+    const styles = [];
+    const vendorNeeded = new Set();
+    const errors = [];
+    const queue = [ENTRY];
+    while (queue.length) {
+      const id = queue.shift();
+      if (modules.has(id)) continue;
+      if (extension(id) === 'css') {
+        styles.push(sources[id]);
+        modules.set(id, { code: '', deps: {} });
+        continue;
+      }
+      let code;
+      try {
+        code = compile(id, sources[id]);
+      } catch (e) {
+        errors.push({
+          file: id,
+          line: e.loc?.line ?? null,
+          column: e.loc?.column ?? null,
+          message: String(e.message).replace(/^Error transforming [^:]+: /, ''),
         });
-        build.onLoad({ filter: /.*/, namespace: 'entry' }, () => ({ contents: ENTRY_SOURCE, loader: 'jsx' }));
-        build.onLoad({ filter: /.*/, namespace: 'project' }, (args) => ({
-          contents: sources[args.path],
-          loader: loaderFor(args.path),
-        }));
-        build.onLoad({ filter: /.*/, namespace: 'vendor' }, async (args) => ({
-          contents: await loadVendor(args.path),
-          loader: 'js',
-        }));
-      },
-    };
+        modules.set(id, { code: '', deps: {} });
+        continue;
+      }
+      const deps = {};
+      for (const spec of requiresIn(code)) {
+        if (isWhitelisted(spec)) {
+          deps[spec] = spec;
+          vendorNeeded.add(spec);
+        } else if (spec.startsWith('.')) {
+          const found = resolveProject(spec, id);
+          if (found) {
+            deps[spec] = found;
+            queue.push(found);
+          } else {
+            errors.push({ file: id, line: null, column: null, message: `File not found: "${spec}"` });
+          }
+        } else {
+          errors.push({ file: id, line: null, column: null, message: `Import "${spec}" is not allowed. Allowed libraries: ${ALLOWED}.` });
+        }
+      }
+      modules.set(id, { code, deps });
+    }
+    if (errors.length) return { errors };
 
-    let result;
-    try {
-      result = await esbuild.build({
-        entryPoints: [ENTRY],
-        bundle: true,
-        write: false,
-        format: 'iife',
-        jsx: 'automatic',
-        minify: true,
-        target: TARGET,
-        logLevel: 'silent',
-        define: { 'process.env.NODE_ENV': '"production"' },
-        plugins: [plugin],
-      });
-    } catch (failure) {
-      return { errors: toErrors(failure) };
+    // 2. Load the whitelisted libraries, including the ones they require themselves.
+    const vendorQueue = [...vendorNeeded];
+    while (vendorQueue.length) {
+      const spec = vendorQueue.shift();
+      if (modules.has(spec)) continue;
+      const code = await loadVendor(spec);
+      const deps = {};
+      for (const dep of requiresIn(code).filter(isWhitelisted)) {
+        deps[dep] = dep;
+        vendorQueue.push(dep);
+      }
+      modules.set(spec, { code, deps });
     }
 
-    const js = result.outputFiles.find((f) => f.path.endsWith('.js') || !f.path.endsWith('.css'))?.text ?? '';
-    const css = result.outputFiles.find((f) => f.path.endsWith('.css'))?.text ?? '';
+    // 3. One script: the loader, every module, then the entry.
+    const defs = [...modules].map(([id, m]) =>
+      `def(${JSON.stringify(id)},${JSON.stringify(m.deps)},function(module,exports,require){\n${m.code}\n});`,
+    );
+    const js = `(function(){var process={env:{NODE_ENV:'production'}};\n${LOADER}\n${defs.join('\n')}\nreq(${JSON.stringify(ENTRY)});})();`;
+    const css = styles.join('\n');
 
     const html = `<!DOCTYPE html>
 <html lang="en">
@@ -132,7 +164,7 @@ export function createBundler({ esbuild, loadVendor, tailwindRuntime }) {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <script>${ERROR_REPORTER}</script>
 <script>${inlineScript(tailwindRuntime)}</script>
-${css ? `<style>${css}</style>` : ''}
+${css ? `<style>${css.replace(/<\/style/gi, '<\\/style')}</style>` : ''}
 </head>
 <body>
 <div id="root"></div>

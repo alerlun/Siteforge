@@ -18,18 +18,19 @@
   "dependencies": {
     "@supabase/supabase-js": "^2.45.4",
     "@tailwindcss/browser": "4.3.5",
-    "esbuild-wasm": "0.28.2",
     "framer-motion": "14.14.0",
     "papaparse": "^5.4.1",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "react-router-dom": "^6.26.2",
-    "recharts": "^2.13.0"
+    "recharts": "^2.13.0",
+    "sucrase": "3.35.1"
   },
   "devDependencies": {
     "@vitejs/plugin-react": "^4.3.1",
     "autoprefixer": "^10.4.20",
     "dotenv": "^16.4.5",
+    "esbuild-wasm": "0.28.2",
     "jsdom": "26.1.0",
     "postcss": "^8.4.47",
     "tailwindcss": "^3.4.13",

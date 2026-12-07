@@ -17,7 +17,24 @@ Spec: `docs/superpowers/specs/2026-12-07-project-engine-phase1-design.md` (paren
 
 ## Comments
 
-**2026-12-07, spike result: esbuild-wasm works; no fallback needed.**
+**2026-12-07 (update): esbuild-wasm replaced by Sucrase + a small CommonJS loader.**
+
+The first approach (below) worked in Chrome but the preview was blank on an iPhone (iOS 26.6.1, Safari). Reproduced with Playwright WebKit: esbuild-wasm panics inside Safari's WebAssembly engine (`fatal error: concurrent map read and map write` from esbuild's Go parser). Not fixable on our side.
+
+New bundler, same `files → { html } | { errors }` interface, all tests unchanged and green:
+- Sucrase (pure JS, 3.35.1) compiles each file's JSX/TypeScript and imports to CommonJS; syntax errors carry file/line/column.
+- A tiny loader in the document defines every module with a specifier → module table resolved at bundle time; one inline script, no WebAssembly, no workers.
+- The whitelisted libraries are prebuilt as CommonJS (esbuild-wasm now runs only in Node at build time, as a devDependency); other whitelisted libraries stay `require()` calls, so one React per project. The React-core workaround below is no longer needed.
+- CSP is back to exactly what `main` has (`'wasm-unsafe-eval'` and `worker-src` removed).
+- The 2.7 MB esbuild.wasm download is gone; the spike chunk including Sucrase is ~52 KB gzip.
+- The document starts with an ES5 error reporter that posts uncaught errors to the host page (`siteforge:runtime-error`), and the spike page shows them plus the user agent.
+- Verified locally: WebKit and Chromium both render the sample portfolio.
+
+iPhone numbers with esbuild-wasm (preview blank): init 1394–1451 ms, first build 1109–1335 ms, rebuild 310–375 ms.
+
+---
+
+**Earlier, 2026-12-07: esbuild-wasm works in Chrome (superseded above).**
 
 Setup (approved by the user): `vitest` 3.2.4 + `jsdom` 26.1.0 (dev), `esbuild-wasm` 0.28.2, `framer-motion` 14.14.0, `@tailwindcss/browser` 4.3.5 (pinned; newer vitest/jsdom need Vite 6 / Node 22.22). `npm test` runs `vitest run`; `npm run vendor` (also run before dev/build/test) prebuilds the whitelisted libraries into `public/vendor/` (gitignored).
 
