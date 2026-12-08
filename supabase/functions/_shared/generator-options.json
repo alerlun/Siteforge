@@ -1,30 +1,229 @@
 {
   "tones": [
-    { "id": "professional", "label": "Professional" },
-    { "id": "friendly", "label": "Friendly" },
-    { "id": "luxurious", "label": "Luxurious" },
-    { "id": "playful", "label": "Playful" }
+    {
+      "id": "professional",
+      "label": "Professional"
+    },
+    {
+      "id": "friendly",
+      "label": "Friendly"
+    },
+    {
+      "id": "luxurious",
+      "label": "Luxurious"
+    },
+    {
+      "id": "playful",
+      "label": "Playful"
+    }
   ],
   "sections": [
-    { "id": "pricing", "label": "Pricing" },
-    { "id": "faq", "label": "FAQ" },
-    { "id": "gallery", "label": "Gallery" },
-    { "id": "hours", "label": "Opening hours" },
-    { "id": "contact", "label": "Contact form" },
-    { "id": "map", "label": "Map" }
+    {
+      "id": "pricing",
+      "label": "Pricing"
+    },
+    {
+      "id": "faq",
+      "label": "FAQ"
+    },
+    {
+      "id": "gallery",
+      "label": "Gallery"
+    },
+    {
+      "id": "hours",
+      "label": "Opening hours"
+    },
+    {
+      "id": "contact",
+      "label": "Contact form"
+    },
+    {
+      "id": "map",
+      "label": "Map"
+    }
   ],
   "languages": [
-    { "code": "en", "name": "English", "nativeName": "English" },
-    { "code": "sv", "name": "Swedish", "nativeName": "Svenska" },
-    { "code": "no", "name": "Norwegian", "nativeName": "Norsk" },
-    { "code": "da", "name": "Danish", "nativeName": "Dansk" },
-    { "code": "fi", "name": "Finnish", "nativeName": "Suomi" },
-    { "code": "de", "name": "German", "nativeName": "Deutsch" },
-    { "code": "fr", "name": "French", "nativeName": "Français" },
-    { "code": "es", "name": "Spanish", "nativeName": "Español" },
-    { "code": "it", "name": "Italian", "nativeName": "Italiano" },
-    { "code": "pt", "name": "Portuguese", "nativeName": "Português" },
-    { "code": "nl", "name": "Dutch", "nativeName": "Nederlands" },
-    { "code": "pl", "name": "Polish", "nativeName": "Polski" }
+    {
+      "code": "en",
+      "name": "English",
+      "nativeName": "English"
+    },
+    {
+      "code": "sv",
+      "name": "Swedish",
+      "nativeName": "Svenska"
+    },
+    {
+      "code": "no",
+      "name": "Norwegian",
+      "nativeName": "Norsk"
+    },
+    {
+      "code": "da",
+      "name": "Danish",
+      "nativeName": "Dansk"
+    },
+    {
+      "code": "fi",
+      "name": "Finnish",
+      "nativeName": "Suomi"
+    },
+    {
+      "code": "de",
+      "name": "German",
+      "nativeName": "Deutsch"
+    },
+    {
+      "code": "fr",
+      "name": "French",
+      "nativeName": "Français"
+    },
+    {
+      "code": "es",
+      "name": "Spanish",
+      "nativeName": "Español"
+    },
+    {
+      "code": "it",
+      "name": "Italian",
+      "nativeName": "Italiano"
+    },
+    {
+      "code": "pt",
+      "name": "Portuguese",
+      "nativeName": "Português"
+    },
+    {
+      "code": "nl",
+      "name": "Dutch",
+      "nativeName": "Nederlands"
+    },
+    {
+      "code": "pl",
+      "name": "Polish",
+      "nativeName": "Polski"
+    }
+  ],
+  "siteTypes": [
+    {
+      "id": "business",
+      "label": "Business",
+      "fields": []
+    },
+    {
+      "id": "portfolio",
+      "label": "Portfolio",
+      "fields": [
+        {
+          "key": "name",
+          "label": "Name",
+          "max": 120,
+          "placeholder": "Anna Berg"
+        },
+        {
+          "key": "profession",
+          "label": "Profession",
+          "max": 120,
+          "placeholder": "Architectural photographer"
+        },
+        {
+          "key": "projects",
+          "label": "Projects",
+          "max": 1000,
+          "placeholder": "Kista Tower, Lund city library, …"
+        },
+        {
+          "key": "contact",
+          "label": "Contact",
+          "max": 300,
+          "placeholder": "anna@example.com"
+        }
+      ]
+    },
+    {
+      "id": "personal",
+      "label": "Personal",
+      "fields": [
+        {
+          "key": "name",
+          "label": "Name",
+          "max": 120,
+          "placeholder": "Anna Berg"
+        },
+        {
+          "key": "about",
+          "label": "About",
+          "max": 1000,
+          "placeholder": "Who you are and what the site is about"
+        },
+        {
+          "key": "contact",
+          "label": "Contact",
+          "max": 300,
+          "placeholder": "anna@example.com"
+        }
+      ]
+    },
+    {
+      "id": "event",
+      "label": "Event",
+      "fields": [
+        {
+          "key": "name",
+          "label": "Event name",
+          "max": 120,
+          "placeholder": "Lund Design Week"
+        },
+        {
+          "key": "date",
+          "label": "Date & time",
+          "max": 120,
+          "placeholder": "12–14 June 2027"
+        },
+        {
+          "key": "place",
+          "label": "Place",
+          "max": 200,
+          "placeholder": "Lund Konsthall"
+        },
+        {
+          "key": "programme",
+          "label": "Programme",
+          "max": 1000,
+          "placeholder": "Talks, workshops, …"
+        },
+        {
+          "key": "contact",
+          "label": "Contact",
+          "max": 300,
+          "placeholder": "info@example.com"
+        }
+      ]
+    },
+    {
+      "id": "other",
+      "label": "Other",
+      "fields": [
+        {
+          "key": "name",
+          "label": "Name or title",
+          "max": 120,
+          "placeholder": "Project name"
+        },
+        {
+          "key": "purpose",
+          "label": "What the site is for",
+          "max": 1000,
+          "placeholder": "What visitors should find or do"
+        },
+        {
+          "key": "contact",
+          "label": "Contact",
+          "max": 300,
+          "placeholder": "hello@example.com"
+        }
+      ]
+    }
   ]
 }

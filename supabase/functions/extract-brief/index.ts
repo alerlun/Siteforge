@@ -1,6 +1,7 @@
-// extract-brief — reads one chat message with Haiku and returns the business details it
-// mentions, an explicitly requested language, and whether it asks for a new site or an
-// edit of the one on screen. Free for the user (no credits), rate-limited per user.
+// extract-brief — reads one chat message with Haiku and returns the kind of site, the
+// business details or the site type's own fields it mentions, a style described in words,
+// an explicitly requested language, and whether it asks for a new site or an edit of the
+// one on screen. Free for the user (no credits), rate-limited per user.
 // The chat's BriefCard uses the answer to pre-fill its fields; on any failure the client
 // just shows an empty card, so errors here are never shown to the user.
 import { corsHeaders } from '../_shared/cors.ts';
@@ -8,7 +9,7 @@ import { getUser } from '../_shared/auth.ts';
 import { readBoundedJson, errorResponse, fromHttpError } from '../_shared/guards.ts';
 import { briefAnswerSchema, extractBriefSchema } from '../_shared/validation.ts';
 import { enforce } from '../_shared/ratelimit.ts';
-import { LANGUAGES } from '../_shared/generator-options.ts';
+import { LANGUAGES, SITE_TYPES } from '../_shared/generator-options.ts';
 
 const MODEL = Deno.env.get('ANTHROPIC_CLASSIFY_MODEL') ?? 'claude-haiku-4-5-20251001';
 const ANTHROPIC_VERSION = '2023-06-01';
@@ -19,17 +20,21 @@ const ANTHROPIC_TIMEOUT_MS = 8000;
 
 function systemPrompt(hasSite: boolean): string {
   const languages = LANGUAGES.map((l) => `${l.code} (${l.name})`).join(', ');
+  const types = SITE_TYPES.filter((t) => t.fields.length)
+    .map((t) => `${t.id}: ${t.fields.map((f) => f.key).join(', ')}`).join('; ');
   return [
-    'You read one message a user typed into a website generator and extract facts about the business the website is for.',
+    'You read one message a user typed into a website generator and extract facts about the website they want.',
     'Reply with ONE JSON object and nothing else, in exactly this shape:',
-    '{"intent":"new"|"edit","business":{"name":string|null,"type":string|null,"location":string|null,"phone":string|null,"address":string|null,"hours":string|null},"language":string|null}',
+    '{"intent":"new"|"edit","siteType":"business"|"portfolio"|"personal"|"event"|"other","business":{"name":string|null,"type":string|null,"location":string|null,"phone":string|null,"address":string|null,"hours":string|null},"details":{...},"style":string|null,"language":string|null}',
     'Rules:',
     '- Only copy facts the message actually states. Never guess or invent. Unknown = null.',
-    '- name: the business name as written. type: what kind of business, short, without articles (e.g. "Bakery", "Car repair shop"). location: city or area.',
-    '- phone, address, hours: only if written in the message, copied as written.',
+    '- siteType: "business" for a company, shop or service selling to customers; "portfolio" for showing someone\'s work (photographer, designer, developer, artist…); "personal" for a personal or CV-style site; "event" for a wedding, conference, party or other event; "other" for anything else.',
+    '- business: only for siteType "business", otherwise all null. name: the business name as written. type: what kind of business, short, without articles (e.g. "Bakery", "Car repair shop"). location: city or area. phone, address, hours: only if written, copied as written.',
+    `- details: only for the other site types, otherwise {}. Keys per type: ${types}. Copy short values as written; projects/about/programme/purpose may summarise what the message says in one or two sentences.`,
+    '- style: a visual style the message describes in words (colours, mood, references, e.g. "dark and moody with neon accents"), copied briefly; null if none.',
     `- language: only if the message explicitly asks for the website to be written in a language. Use one of these codes: ${languages}. Otherwise null.`,
     hasSite
-      ? '- intent: a website is already on screen. "edit" if the message asks to change, fix, adjust, restyle, add to or remove from that website; "new" if it asks for a website for a different business. If it is an edit, business fields may all be null.'
+      ? '- intent: a website is already on screen. "edit" if the message asks to change, fix, adjust, restyle, add to or remove from that website; "new" if it asks for a different website. If it is an edit, the other fields may all be null.'
       : '- intent: always "new" (there is no website yet).',
   ].join('\n');
 }
@@ -60,7 +65,7 @@ Deno.serve(async (req) => {
       },
       body: JSON.stringify({
         model: MODEL,
-        max_tokens: 300,
+        max_tokens: 600,
         temperature: 0,
         system: systemPrompt(hasSite),
         messages: [{ role: 'user', content: prompt }],
@@ -88,7 +93,10 @@ Deno.serve(async (req) => {
     const result = briefAnswerSchema.parse(answer && typeof answer === 'object' ? answer : {});
     const body = {
       intent: hasSite ? result.intent : 'new',
+      siteType: result.siteType,
       business: result.business,
+      details: result.details,
+      style: result.style,
       language: result.language,
     };
     return new Response(JSON.stringify(body), {
