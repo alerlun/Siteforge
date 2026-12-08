@@ -9,7 +9,8 @@ import { corsHeaders } from '../_shared/cors.ts';
 import { readBoundedJson, errorResponse, fromHttpError, clientIp, HttpError } from '../_shared/guards.ts';
 import { generateProjectSchema, type GenerateOptions } from '../_shared/validation.ts';
 import { STYLE_PRESETS } from '../_shared/style-presets.ts';
-import { LANGUAGES } from '../_shared/generator-options.ts';
+import { LANGUAGES, SITE_TYPES } from '../_shared/generator-options.ts';
+import optionLists from '../_shared/generator-options.json' with { type: 'json' };
 import estimateConfig from '../_shared/project-estimate.json' with { type: 'json' };
 import libraries from '../_shared/project-libraries.json' with { type: 'json' };
 
@@ -99,21 +100,54 @@ const TONE_PROMPTS: Record<string, string> = {
   playful: 'Playful: light, witty and energetic, but clear.',
 };
 
+// Guidance per site type for free mode (the brief card's site type).
+const SITE_TYPE_GUIDANCE: Record<string, string> = {
+  business: 'a business site: what it offers, why choose it, how to get in touch',
+  portfolio: 'a portfolio: the work front and centre (projects with titles and short descriptions), an about section and clear contact details',
+  personal: 'a personal site: who the person is, what they do or care about, and how to reach them',
+  event: 'an event site: date, time and place up front, the programme, practical information and how to sign up or get in touch',
+  other: 'a site shaped around what it is for, as described',
+};
+
+// The user's brief for the model: site type and its fields, business details, style,
+// brand colour, tone, extra sections and language. Style precedence (spec, Q7): a preset
+// chosen in the card; else a style the user described; else a random preset as a start.
 function briefText(options: GenerateOptions | null | undefined): string {
+  const parts: string[] = [];
+  const siteType = SITE_TYPES.find((t) => t.id === options?.siteType);
+  if (siteType) parts.push(`SITE TYPE: ${siteType.id}, ${SITE_TYPE_GUIDANCE[siteType.id] ?? ''}.`);
+  const details = siteType?.fields
+    .map((f) => [f.label, String(options?.details?.[f.key as keyof typeof options.details] ?? '').trim()])
+    .filter(([, v]) => v) ?? [];
+  if (details.length) parts.push(`FROM THE USER (use exactly as written, never invent more):\n${details.map(([k, v]) => `- ${k}: ${v}`).join('\n')}`);
+  const biz = options?.business;
+  const bizLines = biz
+    ? [['Business name', biz.name], ['Business type', biz.type], ['Location', biz.location], ['Phone', biz.phone], ['Address', biz.address], ['Opening hours', biz.hours]]
+      .filter(([, v]) => v)
+    : [];
+  if (bizLines.length) parts.push(`BUSINESS (show exactly as written, never invent contact details):\n${bizLines.map(([k, v]) => `- ${k}: ${v}`).join('\n')}`);
+
   const preset = STYLE_PRESETS.find((p) => p.id === options?.styleId);
-  const fallback = STYLE_PRESETS[Math.floor(Math.random() * STYLE_PRESETS.length)];
-  const parts = [
-    preset
-      ? `STYLE (chosen by the user): ${preset.name}. Colors: ${preset.palette}. Type: ${preset.typography}. Layout: ${preset.layout}.`
-      : `STYLE: if the request describes a style, follow it. Otherwise start from this preset: ${fallback.name}. Colors: ${fallback.palette}. Type: ${fallback.typography}. Layout: ${fallback.layout}.`,
-  ];
+  const described = options?.styleText?.trim();
+  if (preset) {
+    parts.push(`STYLE (chosen by the user): ${preset.name}. Colors: ${preset.palette}. Type: ${preset.typography}. Layout: ${preset.layout}.`);
+  } else if (described) {
+    parts.push(`STYLE (described by the user, follow it): ${described}`);
+  } else {
+    const start = STYLE_PRESETS[Math.floor(Math.random() * STYLE_PRESETS.length)];
+    parts.push(`STYLE: if the request describes a style, follow it. Otherwise start from this preset: ${start.name}. Colors: ${start.palette}. Type: ${start.typography}. Layout: ${start.layout}.`);
+  }
   if (options?.brandColor) parts.push(`BRAND COLOR: use ${options.brandColor} as the accent colour.`);
   if (options?.tone && TONE_PROMPTS[options.tone]) parts.push(`TONE OF VOICE: ${TONE_PROMPTS[options.tone]}`);
+  const sections = (options?.sections ?? [])
+    .map((id) => optionLists.sections.find((x) => x.id === id)?.label)
+    .filter(Boolean);
+  if (sections.length) parts.push(`INCLUDE THESE SECTIONS where they fit the site: ${sections.join(', ')}.`);
   const lang = LANGUAGES.find((l) => l.code === options?.language);
   parts.push(lang
     ? `LANGUAGE: write every visible word in ${lang.name} (${lang.nativeName}).`
     : 'LANGUAGE: write every visible word in the language of the request.');
-  return parts.join('\n');
+  return parts.join('\n\n');
 }
 
 const PLAN_SYSTEM = `You are a senior product designer and React developer planning a multi-page website for a freelancer or small business. The site will be written by other developers from your plan, file by file, so the plan must be precise.

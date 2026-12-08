@@ -10,6 +10,17 @@ Spec: `docs/superpowers/specs/2026-12-07-project-engine-phase1-design.md` (paren
 
 - [ ] A portfolio message produces a card with portfolio fields; a business message still produces today's business fields
 - [ ] `extract-brief` stays credit-free and rate-limited; redeployed
-- [ ] Seam-1 tests: chosen preset wins; described style wins over random; brand colour, tone, sections and language reach the build
-- [ ] Options still persist per chat as today
+- [x] Seam-1 tests: chosen preset wins; described style wins over random; brand colour, tone, sections and language reach the build
+- [x] Options still persist per chat as today
 - [ ] `npm run build` passes; verified manually with a portfolio and a business prompt
+
+## Comments
+
+**2026-12-08: implemented, waiting for deploy and a manual check.**
+
+- Site types live in `_shared/generator-options.json` (`siteTypes`: business, portfolio, personal, event, other, each with its own fields), read by the server schema, `extract-brief`, the card and the client brief state, so they cannot drift.
+- `generateOptionsSchema` gains `siteType`, `details` (the type's fields, unknown keys dropped) and `styleText` (a style described in words). `generate-site` ignores them.
+- `extract-brief` (still Haiku, free, rate-limited) also returns `siteType`, `details` and `style`; `max_tokens` 300 → 600 for the longer answer.
+- `generate-project`: the brief text now carries the site type with guidance, its fields, business details, extra sections (previously dropped), brand colour, tone and language. Style precedence: chosen preset → described style → random preset.
+- Seam 1: 14 tests (4 new, two of them red before the change; "chosen preset wins" passed already because `styleText` was not accepted yet). They check what reaches the model (preset names, the described style, colour, tone, section labels, language, the portfolio fields), not the wording.
+- Client: the card gets a "kind of site" row, the type's own fields instead of the business fields, and a "Describe a style" field, only for project-engine users (`showSiteTypes`). For everyone else the extract answer is stripped of site type, details and style before merging, so the HTML engine's brief and payload stay exactly as before. Options persist through `optionsPayload` → `chat_sessions.options` as today.

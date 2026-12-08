@@ -241,3 +241,59 @@ Deno.test('a repair request for another user\'s project answers 404 before any A
   assertEquals(model.requests.length, 0);
   assertEquals(db.rpcCalls.length, 0);
 });
+
+// ── Brief options reach the build (ticket 05) ───────────────────────────────
+
+import presets from '../_shared/style-presets.json' with { type: 'json' };
+
+// Everything the model is told for the build: the plan call and every file call.
+async function buildRequests(options: Record<string, unknown>, prompt = PORTFOLIO_PROMPT.prompt): Promise<string[]> {
+  const { handler, model } = handlerWith();
+  const { events } = await readResponse(await handler(projectRequest({ prompt, options })));
+  assert(events.some((e) => e.type === 'result'), `build failed: ${JSON.stringify(events)}`);
+  return model.requests.map((r) => `${r.system}\n${JSON.stringify(r.messages)}`);
+}
+
+function presetNamesIn(text: string): string[] {
+  return presets.map((p) => p.name).filter((name) => text.includes(name));
+}
+
+Deno.test('a chosen style preset is used, even when the message also describes a style', async () => {
+  const chosen = presets[1];
+  const requests = await buildRequests({ styleId: chosen.id, styleText: 'dark and moody, neon accents' });
+  for (const text of requests) {
+    assertEquals(presetNamesIn(text), [chosen.name]);
+    assertEquals(text.includes('dark and moody, neon accents'), false);
+  }
+});
+
+Deno.test('a style described in the message wins over a random preset', async () => {
+  const requests = await buildRequests({ styleText: 'dark and moody, neon accents' });
+  for (const text of requests) {
+    assert(text.includes('dark and moody, neon accents'));
+    assertEquals(presetNamesIn(text), []);
+  }
+});
+
+Deno.test('without a chosen or described style, one preset is picked as a starting point', async () => {
+  const requests = await buildRequests({});
+  const names = presetNamesIn(requests[0]);
+  assertEquals(names.length, 1);
+  for (const text of requests) assertEquals(presetNamesIn(text), names);
+});
+
+Deno.test('brand colour, tone, sections, language and the site type fields reach every call', async () => {
+  const requests = await buildRequests({
+    brandColor: '#c2410c',
+    tone: 'playful',
+    sections: ['faq', 'pricing'],
+    language: 'sv',
+    siteType: 'portfolio',
+    details: { name: 'Anna Berg', profession: 'Architectural photographer', projects: 'Kista Tower; Lund library', contact: 'anna@example.com' },
+  });
+  for (const text of requests) {
+    for (const expected of ['#c2410c', 'Playful', 'FAQ', 'Pricing', 'Swedish', 'portfolio', 'Architectural photographer', 'Kista Tower; Lund library', 'anna@example.com']) {
+      assert(text.includes(expected), `missing "${expected}"`);
+    }
+  }
+});

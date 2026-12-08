@@ -485,8 +485,11 @@ export default function Chat() {
     // Inside the card the text always describes the new site: read it as such.
     const answer = known ?? await extractBrief(prompt);
     if (req !== extractReqRef.current) return; // chat changed or a newer message was sent
-    const merged = mergeExtracted(optionsRef.current, answer, lastExtractRef.current);
-    if (answer) lastExtractRef.current = answer;
+    // Site type, its fields and a described style are for the project engine only; the
+    // HTML engine's brief stays business-only, as before.
+    const usable = answer && !projectMode ? { ...answer, siteType: null, details: {}, style: null } : answer;
+    const merged = mergeExtracted(optionsRef.current, usable, lastExtractRef.current);
+    if (usable) lastExtractRef.current = usable;
     setOptions(merged);
     const found = EXTRA_BUSINESS_KEYS.filter((k) => String(merged.business[k] ?? '').trim());
     setBrief((b) => (b ? { ...b, reading: false, upfront: [...new Set([...b.upfront, ...found])] } : b));
@@ -998,6 +1001,7 @@ export default function Chat() {
                   onApplyAsEdit={brief.fresh && html ? applyBriefAsEdit : undefined}
                   editEstimate={applyEstimate}
                   disabled={busy}
+                  showSiteTypes={projectMode}
                 />
               )}
               {busy && (progress?.mode === 'project'

@@ -1,6 +1,6 @@
 import { z } from 'https://esm.sh/zod@3.23.8';
 import { STYLE_PRESETS } from './style-presets.ts';
-import { LANGUAGE_CODES, SECTION_IDS, TONE_IDS } from './generator-options.ts';
+import { DETAIL_MAX, LANGUAGE_CODES, SECTION_IDS, SITE_TYPE_IDS, TONE_IDS } from './generator-options.ts';
 
 const STYLE_PRESET_IDS = new Set(STYLE_PRESETS.map((p) => p.id));
 
@@ -17,6 +17,16 @@ export const generateOptionsSchema = z.object({
     address: trimmedString(200).optional().nullable(),
     hours: trimmedString(300).optional().nullable(),
   }).optional().nullable(),
+  // Kind of site (ticket 05); null/absent = business, as before.
+  siteType: z.enum(SITE_TYPE_IDS).optional().nullable(),
+  // The site type's own fields (generator-options.json siteTypes), e.g. a portfolio's
+  // name, profession, projects and contact. Unknown keys are dropped.
+  details: z.object(Object.fromEntries(
+    Object.entries(DETAIL_MAX).map(([k, max]) => [k, trimmedString(max).optional().nullable()]),
+  )).optional().nullable(),
+  // A style the user described in words ("dark and moody, neon accents"); used when no
+  // preset is chosen.
+  styleText: trimmedString(300).optional().nullable(),
   // A preset id from style-presets.json; null/absent = random pick.
   styleId: z.string().refine((id) => STYLE_PRESET_IDS.has(id), 'unknown style').optional().nullable(),
   // Replaces the preset's accent colour.
@@ -117,6 +127,16 @@ export const briefAnswerSchema = z.object({
     (v) => (typeof v === 'string' && (LANGUAGE_CODES as string[]).includes(v) ? v : null),
     z.string().nullable(),
   ),
+  // Ticket 05: the kind of site, its own fields and a style described in words.
+  siteType: z.preprocess(
+    (v) => (typeof v === 'string' && (SITE_TYPE_IDS as string[]).includes(v) ? v : null),
+    z.string().nullable(),
+  ),
+  details: z.preprocess(
+    (v) => (v && typeof v === 'object' ? v : {}),
+    z.object(Object.fromEntries(Object.entries(DETAIL_MAX).map(([k, max]) => [k, briefField(max)]))),
+  ),
+  style: briefField(300),
 });
 export type BriefAnswer = z.infer<typeof briefAnswerSchema>;
 
