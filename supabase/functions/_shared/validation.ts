@@ -59,9 +59,21 @@ export const generateSiteSchema = z.object({
 export type GenerateSiteInput = z.infer<typeof generateSiteSchema>;
 
 // generate-project (phase-1 spec, "API contract"). Ticket 03 builds free-mode projects;
-// leadId, projectId, repair and target arrive with later tickets.
+// leadId and target arrive with later tickets.
 export const generateProjectSchema = z.object({
-  prompt: z.string().trim().min(1).max(4000),
+  // Required for a build; a repair has no prompt (see the refine below).
+  prompt: z.string().trim().max(4000).optional().nullable(),
+  // Repair (ticket 04): the bundler's errors for the project's current version. The
+  // engine rewrites only the files they name.
+  projectId: z.string().uuid().optional().nullable(),
+  repair: z.object({
+    errors: z.array(z.object({
+      file: z.string().max(300).optional().nullable(),
+      line: z.number().int().optional().nullable(),
+      column: z.number().int().optional().nullable(),
+      message: z.string().max(2000),
+    })).min(1).max(20),
+  }).optional().nullable(),
   options: generateOptionsSchema.optional().nullable(),
   sessionId: z.string().uuid().optional().nullable(),
   history: z
@@ -69,6 +81,8 @@ export const generateProjectSchema = z.object({
     .max(40)
     .optional()
     .nullable(),
+}).refine((d) => (d.repair ? Boolean(d.projectId) : Boolean(d.prompt)), {
+  message: 'A build needs a prompt; a repair needs a projectId.',
 });
 export type GenerateProjectInput = z.infer<typeof generateProjectSchema>;
 

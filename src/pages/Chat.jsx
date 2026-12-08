@@ -42,23 +42,31 @@ function historyFor(messages) {
     .map((m) => ({ role: m.role, content: String(m.content ?? '').slice(0, HISTORY_MAX_CHARS) }));
 }
 
-// Project engine (generate-project): compiles the project's files into one HTML document
-// for the preview and download. A project that does not compile is reported as an error;
-// the automatic repair step comes with ticket 04.
+// Project engine (generate-project): compiles the project's files in the browser into
+// one HTML document for the preview and download. Returns { html } or { errors }.
 async function bundleProject(files) {
   const bundler = await getBrowserBundler();
-  const out = await bundler.bundle(files);
-  if (out.errors) {
-    const e = out.errors[0];
-    const where = e.file ? ` (${e.file}${e.line ? `:${e.line}` : ''})` : '';
-    throw new Error(`The site was built but could not be compiled${where}: ${e.message}`);
-  }
-  return out.html;
+  return bundler.bundle(files);
 }
 
-// generate-project progress steps shown on the existing build step list until ticket 04
-// gives the project engine its own.
-const PROJECT_STEP_TO_BUILD_STEP = { plan: 'concept', files: 'layout', file: 'copy', assemble: 'final' };
+// One line per bundler error, for the failure card.
+function describeBuildError(e) {
+  const where = e.file ? `${e.file}${e.line ? `:${e.line}` : ''}: ` : '';
+  return `${where}${e.message}`;
+}
+
+// Folds a generate-project progress event into the project checklist state. Stages only
+// move forward; `written` collects the files reported as done.
+const PROJECT_STAGES = ['plan', 'files', 'assemble', 'check', 'repair'];
+function projectProgressReducer(prev, ev) {
+  const base = prev?.mode === 'project' ? prev : { mode: 'project', stage: 'plan', files: [], written: [], pct: 0 };
+  const pct = Math.max(base.pct, ev.pct ?? 0);
+  if (ev.step === 'files') return { ...base, stage: 'files', files: ev.files ?? base.files, pct };
+  if (ev.step === 'file') return { ...base, written: [...base.written, ...(ev.written ?? [])], pct };
+  if (ev.step === 'repair') return { ...base, stage: 'repair', repairFiles: ev.files ?? [], pct: Math.max(base.pct, 90) };
+  if (PROJECT_STAGES.indexOf(ev.step) > PROJECT_STAGES.indexOf(base.stage)) return { ...base, stage: ev.step, pct };
+  return { ...base, pct };
+}
 
 function useMobile() {
   const [mobile, setMobile] = useState(() => window.innerWidth < 768);
@@ -144,6 +152,9 @@ export default function Chat() {
   const [progress, setProgress] = useState(null);
   const [limitHit, setLimitHit] = useState(false);
   const [error, setError] = useState('');
+  // A project whose current version does not compile, even after the automatic repair:
+  // { projectId, sessionId, title, errors }. Shown with a retry button.
+  const [projectFailure, setProjectFailure] = useState(null);
   const [saleOpen, setSaleOpen] = useState(false);
   const [referralNudge, setReferralNudge] = useState(false);
   const [sidebarW, setSidebarW] = useState(224);
@@ -264,6 +275,7 @@ export default function Chat() {
     setHtml('');
     setLatestSite(null);
     setError('');
+    setProjectFailure(null);
     setLimitHit(false);
     // Start from defaults so one chat's options never show up in another; a lead's own
     // chat starts from the lead's details.
@@ -287,14 +299,16 @@ export default function Chat() {
     // project version (project engine) or the legacy site.
     const lastBuilt = [...(msgs ?? [])].reverse().find((m) => m.site_id || m.project_version_id);
     if (lastBuilt?.project_version_id) {
+      // The project's current version (a repair or restore may be newer than the message).
+      const { data: proj } = await supabase.from('projects').select('current_version_id')
+        .eq('id', lastBuilt.project_id).maybeSingle();
       const { data: version } = await supabase.from('project_versions').select('files')
-        .eq('id', lastBuilt.project_version_id).maybeSingle();
+        .eq('id', proj?.current_version_id ?? lastBuilt.project_version_id).maybeSingle();
       if (version?.files) {
-        try {
-          const built = await bundleProject(version.files);
-          if (selectingRef.current === id) setHtml(built);
-        } catch (e) {
-          if (selectingRef.current === id) setError(e.message);
+        const out = await bundleProject(version.files).catch((e) => ({ errors: [{ message: e.message }] }));
+        if (selectingRef.current === id) {
+          if (out.html) setHtml(out.html);
+          else setProjectFailure({ projectId: lastBuilt.project_id, sessionId: id, title: null, errors: out.errors });
         }
       }
     } else if (site) {
@@ -514,6 +528,70 @@ export default function Chat() {
     }
   }
 
+  // Project engine: compiles a generate-project result in the browser. If the bundler
+  // reports errors, sends them back once as a repair (the engine rewrites only the failing
+  // files and saves a new version). Returns { html, project } on success, or
+  // { project, failure } when the project still does not compile.
+  async function compileWithRepair(project, { autoRepair = true } = {}) {
+    setProgress((prev) => projectProgressReducer(prev, { step: 'check', pct: 96 }));
+    const out = await bundleProject(project.files);
+    if (out.html) return { html: out.html, project };
+    const failure = { projectId: project.projectId, sessionId: project.sessionId, title: project.title, errors: out.errors };
+    if (!autoRepair) return { project, failure };
+    try {
+      const fixed = await callFunction('generate-project', {
+        projectId: project.projectId,
+        repair: { errors: out.errors.slice(0, 20) },
+      }, { onEvent: (ev) => setProgress((prev) => projectProgressReducer(prev, ev)) });
+      const again = await bundleProject(fixed.files);
+      if (again.html) return { html: again.html, project: fixed };
+      return { project: fixed, failure: { ...failure, errors: again.errors } };
+    } catch (err) {
+      const reason = err.status === 402 ? 'Not enough credits to fix it automatically.' : (err.data?.detail || err.message);
+      return { project, failure: { ...failure, repairError: reason } };
+    }
+  }
+
+  // Retry button on the failure card: one more repair of the current version.
+  async function retryProjectRepair() {
+    const failure = projectFailure;
+    if (!failure || busy) return;
+    setError('');
+    setBusy(true);
+    setProgress({ mode: 'project', stage: 'repair', files: [], written: [], repairFiles: [], pct: 90 });
+    try {
+      const fixed = await callFunction('generate-project', {
+        projectId: failure.projectId,
+        repair: { errors: failure.errors.slice(0, 20) },
+      }, { onEvent: (ev) => setProgress((prev) => projectProgressReducer(prev, ev)) });
+      const out = await bundleProject(fixed.files);
+      const sessionToUse = fixed.sessionId ?? activeSessionId;
+      const content = out.html ? 'Fixed the build.' : 'Tried to fix the build, but it still does not compile.';
+      if (sessionToUse) {
+        const { error: saveErr } = await supabase.from('chat_messages').insert({
+          session_id: sessionToUse, user_id: user.id, role: 'assistant', content,
+          project_id: fixed.projectId, project_version_id: fixed.versionId,
+        });
+        if (saveErr) console.error('[chat] message not saved', saveErr);
+      }
+      setMessages((prev) => [...prev, { role: 'assistant', content }]);
+      if (out.html) {
+        setHtml(out.html);
+        setProjectFailure(null);
+        if (isMobile) setMobileTab('preview');
+      } else {
+        setProjectFailure({ ...failure, errors: out.errors, repairError: null });
+      }
+    } catch (err) {
+      if (err.status === 402) setLimitHit(true);
+      setProjectFailure({ ...failure, repairError: err.status === 402 ? 'Not enough credits.' : (err.data?.detail || err.message) });
+    } finally {
+      setBusy(false);
+      setProgress(null);
+      refreshProfile();
+    }
+  }
+
   // action: undefined = the server decides edit vs build; 'edit' = Apply changes;
   // 'build' = Rebuild / BriefCard Build. estimate = the credit pre-flight for that action.
   // shown: the user's text is already in the thread as pending messages (BriefCard);
@@ -522,6 +600,7 @@ export default function Chat() {
   async function runGeneration(userContent, { action, estimate, clearInput = false, shown = false } = {}) {
     if (busy) return false;
     setError('');
+    setProjectFailure(null);
     setLimitHit(false);
     if (projectMode) estimate = estimateCredits('projectBuild', historyFor(messages).reduce((n, m) => n + m.content.length, 0));
     if (creditBalance < estimate) {
@@ -567,12 +646,9 @@ export default function Chat() {
           options: opts,
           history,
           sessionId: activeSessionId,
-        }, {
-          onEvent: (ev) => setProgress((prev) => ({
-            mode: 'build', step: PROJECT_STEP_TO_BUILD_STEP[ev.step] ?? prev?.step ?? 'brief', attempt: prev?.attempt ?? 0,
-          })),
-        });
-        return { sessionId: res.sessionId, site: null, edited: false, html: await bundleProject(res.files), project: res };
+        }, { onEvent: (ev) => setProgress((prev) => projectProgressReducer(prev, ev)) });
+        const built = await compileWithRepair(res);
+        return { sessionId: res.sessionId, site: null, edited: false, html: built.html ?? '', project: built.project, failure: built.failure };
       })() : await callFunction('generate-site', {
         prompt: userContent,
         options: opts,
@@ -608,7 +684,9 @@ export default function Chat() {
       const site = data.site;
       const reviewedNote = data.reviewed ? ' (reviewed)' : '';
       const assistantContent = data.project
-        ? `Built "${data.project.title || 'your site'}".`
+        ? data.failure
+          ? `Built "${data.project.title || 'your site'}", but it does not compile yet.`
+          : `Built "${data.project.title || 'your site'}".`
         : data.edited
         ? `Updated the site${reviewedNote}.`
         : site?.business_name
@@ -665,6 +743,7 @@ export default function Chat() {
       }
 
       setHtml(data.html);
+      setProjectFailure(data.failure ?? null);
       setLatestSite(site);
       // A build uses every option; an edit (chip or typed) was sent with these options.
       // Without an action the server chose, and a server-side edit changes no option.
@@ -680,7 +759,7 @@ export default function Chat() {
       setReferralNudge(true);
 
       // On mobile, jump to preview after generation completes.
-      if (isMobile) setMobileTab('preview');
+      if (isMobile && data.html) setMobileTab('preview');
       return true;
     } catch (err) {
       // The server may have charged or refunded credits before the error; re-read the balance.
@@ -921,7 +1000,9 @@ export default function Chat() {
                   disabled={busy}
                 />
               )}
-              {busy && (progress?.mode === 'build' || progress?.mode === 'edit'
+              {busy && (progress?.mode === 'project'
+                ? <ProjectProgress progress={progress} />
+                : progress?.mode === 'build' || progress?.mode === 'edit'
                 ? (
                   <GenerationProgress
                     key={progress.attempt}
@@ -976,6 +1057,16 @@ export default function Chat() {
                 <div className="card p-3 font-mono text-xs text-accent border-accent flex items-start justify-between gap-3">
                   <span>{assetError}</span>
                   <button type="button" className="text-muted hover:text-accent" onClick={() => setAssetError('')} aria-label="Dismiss">✕</button>
+                </div>
+              )}
+              {projectFailure && !busy && (
+                <div className="card p-4 font-mono text-xs border-accent space-y-2" role="alert">
+                  <div className="text-accent">The site was built, but it does not compile yet.</div>
+                  <ul className="space-y-1 text-muted break-words">
+                    {projectFailure.errors.slice(0, 5).map((e, i) => <li key={i}>{describeBuildError(e)}</li>)}
+                  </ul>
+                  {projectFailure.repairError && <div className="text-muted">Automatic fix failed: {projectFailure.repairError}</div>}
+                  <button type="button" className="btn-primary" onClick={retryProjectRepair}>Try to fix it</button>
                 </div>
               )}
               {error && (
@@ -1255,6 +1346,56 @@ function usePerceivedProgress(rushTo, done) {
     return () => clearInterval(id);
   }, [rushTo, done]);
   return pct;
+}
+
+// Live checklist for a project build, driven by generate-project's events: the plan,
+// every planned file as it is written, assembling, the in-browser compile and (if
+// needed) the automatic repair. The bar follows the server's percentage.
+function ProjectProgress({ progress }) {
+  const { stage, files = [], written = [], repairFiles = [], pct = 0, done } = progress;
+  const at = PROJECT_STAGES.indexOf(stage);
+  const writtenSet = new Set(written);
+  const rows = [
+    { key: 'plan', label: 'Planning the pages and design', state: at > 0 ? 'done' : 'current' },
+    ...files.map((f) => ({
+      key: f,
+      label: `Writing ${f.replace(/^src\//, '')}`,
+      state: writtenSet.has(f) ? 'done' : at >= 1 ? 'current' : 'todo',
+    })),
+    { key: 'assemble', label: 'Putting the site together', state: at > 2 ? 'done' : at === 2 ? 'current' : 'todo' },
+    { key: 'check', label: 'Checking that it runs', state: at > 3 ? 'done' : at === 3 ? 'current' : 'todo' },
+  ];
+  if (stage === 'repair') {
+    rows.push({
+      key: 'repair',
+      label: repairFiles.length ? `Fixing ${repairFiles.map((f) => f.replace(/^src\//, '')).join(', ')}` : 'Fixing build errors',
+      state: 'current',
+    });
+  }
+  return (
+    <div className="card p-4 font-mono text-xs w-full max-w-sm" role="status" aria-live="polite">
+      <ul className="space-y-1.5">
+        {rows.map((r) => (
+          <li
+            key={r.key}
+            className={`flex items-center gap-2 transition-all duration-1000 ease-out ${
+              r.state === 'done' ? 'text-text' : r.state === 'current' ? 'text-accent' : 'text-muted opacity-50'
+            }`}
+          >
+            <span className="w-3 text-center" aria-hidden="true">
+              {r.state === 'done' ? '✓' : r.state === 'current'
+                ? <span className="inline-block w-1.5 h-1.5 bg-accent" style={{ animation: 'pulse 2.4s ease-in-out infinite' }} />
+                : '·'}
+            </span>
+            <span className="truncate">{r.label}</span>
+          </li>
+        ))}
+      </ul>
+      <div className="mt-3 h-0.5 bg-border overflow-hidden" aria-hidden="true">
+        <div className="h-full bg-accent transition-[width] duration-700 ease-out" style={{ width: `${done ? 100 : pct}%` }} />
+      </div>
+    </div>
+  );
 }
 
 function GenerationProgress({ mode, step, retrying, done }) {

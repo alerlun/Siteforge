@@ -280,15 +280,182 @@ function validateFiles(files: Record<string, string>): void {
   }
 }
 
+// ─── Repair ─────────────────────────────────────────────────────────────────
+
+const REPAIR = estimateConfig.repair;
+
+// Keep in sync with estimateCredits('projectRepair') in src/lib/credits.js; both read
+// _shared/project-estimate.json. codeChars = all source characters of the project.
+export function projectRepairEstimate(rates: CreditRates, codeChars: number): number {
+  return computeCredits({
+    input_tokens: REPAIR.baseInputTokens + Math.ceil(codeChars / REPAIR.codeCharsPerToken),
+    output_tokens: REPAIR.outputTokens,
+  }, rates);
+}
+
+function repairSystemPrompt(): string {
+  return `You are a senior React developer fixing build errors in a multi-page website. You receive every file of the project and the errors the browser bundler reported. Rewrite ONLY the files you are asked to fix, completely, so the errors go away. Keep their design, content and exports as they are; change only what the fix needs.
+
+${PROJECT_RULES}
+
+OUTPUT FORMAT: for every file you are asked to fix, exactly:
+<<<FILE path/of/file.jsx>>>
+(complete file content)
+<<<END>>>
+Nothing before, between or after the files: no markdown fences, no commentary.`;
+}
+
 // ─── Handler ────────────────────────────────────────────────────────────────
 
+type Send = (obj: unknown) => Promise<void>;
+
+// One unit of AI work behind a credit reservation. `run` streams progress through
+// `send`, adds every call's usage to `total`, saves its result and returns the `result`
+// event; the handler settles the reservation to `total` afterwards.
+interface Job {
+  estimate: number;
+  action: 'generation' | 'edit';
+  run: (send: Send, total: TokenUsage) => Promise<Record<string, unknown>>;
+}
+
 export function createHandler(deps: HandlerDeps) {
+  const supabase = deps.supabase;
+
+  // Saves a version and makes it the project's current one.
+  async function saveVersion(projectId: string, userId: string, files: Record<string, string>, label: string): Promise<string> {
+    const { data: version, error } = await supabase.from('project_versions').insert({
+      project_id: projectId, user_id: userId, files, label,
+    }).select('id').single();
+    if (error) throw new Error(error.message);
+    await supabase.from('projects').update({ current_version_id: version.id, updated_at: new Date().toISOString() }).eq('id', projectId);
+    return version.id;
+  }
+
+  // deno-lint-ignore no-explicit-any
+  function buildJob(input: any, userId: string, rates: CreditRates): Job {
+    const { prompt, options, history, sessionId } = input;
+    const historyChars = (history ?? []).reduce((n: number, m: { content: string }) => n + m.content.length, 0);
+    return {
+      estimate: projectBuildEstimate(rates, historyChars),
+      action: 'generation',
+      run: async (send, total) => {
+        await send({ type: 'progress', mode: 'project', step: 'plan', pct: 2 });
+        const historyText = (history ?? [])
+          .filter((m: { role: string }) => m.role === 'user' || m.role === 'assistant')
+          .map((m: { role: string; content: string }) => `${m.role === 'user' ? 'User' : 'Assistant'}: ${m.content}`).join('\n');
+        const request = `${historyText ? `EARLIER IN THIS CHAT:\n${historyText}\n\n` : ''}REQUEST:\n${prompt}\n\n${briefText(options)}`;
+
+        const planCall = await callClaude(deps, PLAN_SYSTEM, request, BUILD.planOutputTokens, 0.9);
+        addUsage(total, planCall.usage);
+        const plan = parsePlan(planCall.text);
+
+        const paths = [...new Set(plan.files.map((f) => f.path))];
+        const groups = groupFiles(paths);
+        await send({ type: 'progress', step: 'files', pct: 15, files: paths });
+        const planText = JSON.stringify(plan, null, 2);
+        const written: Record<string, string> = {};
+        let groupsDone = 0;
+        await Promise.all(groups.map(async (group) => {
+          const call = await callClaude(
+            deps, fileSystemPrompt(),
+            `${request}\n\nPLAN:\n${planText}\n\nWRITE THESE FILES: ${group.join(', ')}`,
+            BUILD.fileGroupOutputTokens, 0.7,
+          );
+          addUsage(total, call.usage);
+          const files = parseFiles(call.text);
+          for (const path of group) {
+            const src = files.get(path);
+            if (src === undefined) throw generationFailed(`The model did not write ${path}.`);
+            written[path] = src;
+          }
+          groupsDone++;
+          await send({ type: 'progress', step: 'file', pct: 15 + Math.round((groupsDone / groups.length) * 75), written: group });
+        }));
+
+        await send({ type: 'progress', step: 'assemble', pct: 95 });
+        const files: Record<string, string> = {};
+        for (const path of paths) files[path] = written[path];
+        validateFiles(files);
+
+        let resolvedSessionId: string | null = null;
+        if (sessionId) {
+          const { data: ex } = await supabase.from('chat_sessions').select('id')
+            .eq('id', sessionId).eq('user_id', userId).maybeSingle();
+          if (ex) resolvedSessionId = ex.id;
+        }
+        if (!resolvedSessionId) {
+          const { data: created } = await supabase.from('chat_sessions')
+            .insert({ user_id: userId, title: (plan.title || prompt).slice(0, 60), options: options ?? null })
+            .select('id').single();
+          resolvedSessionId = created?.id ?? null;
+        } else {
+          await supabase.from('chat_sessions').update({ updated_at: new Date().toISOString() }).eq('id', resolvedSessionId);
+        }
+
+        const { data: project, error: projectErr } = await supabase.from('projects').insert({
+          user_id: userId, session_id: resolvedSessionId, title: plan.title || null,
+          mode: 'free', options: options ?? null, status: 'pending',
+        }).select().single();
+        if (projectErr) throw new Error(projectErr.message);
+        const versionId = await saveVersion(project.id, userId, files, 'Original');
+        return { projectId: project.id, versionId, files, mode: 'free', title: plan.title, sessionId: resolvedSessionId };
+      },
+    };
+  }
+
+  // Pre-stream part of a repair: loads the caller's project (404 otherwise) and works
+  // out which files the errors name. The job rewrites only those files.
+  // deno-lint-ignore no-explicit-any
+  async function repairJob(input: any, userId: string, rates: CreditRates): Promise<Job> {
+    const { data: project } = await supabase.from('projects').select('*')
+      .eq('id', input.projectId).eq('user_id', userId).maybeSingle();
+    if (!project?.current_version_id) throw new HttpError(404, 'project_not_found');
+    const { data: version } = await supabase.from('project_versions').select('files')
+      .eq('id', project.current_version_id).eq('user_id', userId).maybeSingle();
+    if (!version) throw new HttpError(404, 'project_not_found');
+    const current: Record<string, string> = version.files;
+    const errors: Array<{ file?: string | null; line?: number | null; message: string }> = input.repair.errors;
+    const failing = [...new Set(errors.map((e) => e.file).filter((f): f is string => Boolean(f && f in current)))];
+    if (!failing.length) throw new HttpError(400, 'nothing_to_repair');
+    const codeChars = Object.values(current).reduce((n, src) => n + src.length, 0);
+
+    return {
+      estimate: projectRepairEstimate(rates, codeChars),
+      action: 'edit',
+      run: async (send, total) => {
+        await send({ type: 'progress', mode: 'project', step: 'repair', pct: 10, files: failing });
+        const listing = Object.entries(current).map(([path, src]) => `<<<FILE ${path}>>>\n${src}\n<<<END>>>`).join('\n\n');
+        const errorText = errors.map((e) => `- ${e.file ?? '(unknown file)'}${e.line ? `:${e.line}` : ''}: ${e.message}`).join('\n');
+        const call = await callClaude(
+          deps, repairSystemPrompt(),
+          `PROJECT FILES:\n${listing}\n\nBUILD ERRORS:\n${errorText}\n\nFIX THESE FILES: ${failing.join(', ')}`,
+          REPAIR.outputTokens, 0.2,
+        );
+        addUsage(total, call.usage);
+        const rewritten = parseFiles(call.text);
+        const files = { ...current };
+        for (const path of failing) {
+          const src = rewritten.get(path);
+          if (src === undefined) throw generationFailed(`The repair did not rewrite ${path}.`);
+          files[path] = src;
+        }
+        await send({ type: 'progress', step: 'assemble', pct: 95 });
+        validateFiles(files);
+        const versionId = await saveVersion(project.id, userId, files, 'Repair');
+        return {
+          projectId: project.id, versionId, files, mode: project.mode, title: project.title,
+          sessionId: project.session_id, repaired: failing,
+        };
+      },
+    };
+  }
+
   return async function handle(req: Request): Promise<Response> {
     if (req.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders });
     try {
       const token = (req.headers.get('Authorization') ?? '').replace(/^Bearer\s+/i, '');
       if (!token) return errorResponse(401, 'Unauthorized');
-      const { data: auth, error: authErr } = await deps.supabase.auth.getUser(token);
+      const { data: auth, error: authErr } = await supabase.auth.getUser(token);
       const user = auth?.user;
       if (authErr || !user) return errorResponse(401, 'Unauthorized');
 
@@ -299,24 +466,24 @@ export function createHandler(deps: HandlerDeps) {
 
       const parsed = generateProjectSchema.safeParse(await readBoundedJson(req, MAX_BODY_BYTES));
       if (!parsed.success) return errorResponse(400, 'invalid_input', parsed.error.flatten());
-      const { prompt, options, history, sessionId } = parsed.data;
 
-      const supabase = deps.supabase;
       const { data: profile } = await supabase.from('profiles').select('*').eq('id', user.id).maybeSingle();
       if (!profile) return errorResponse(404, 'profile_not_found');
-
       const rates = await getCreditRates(supabase);
-      const historyChars = (history ?? []).reduce((n, m) => n + m.content.length, 0);
-      const estimate = projectBuildEstimate(rates, historyChars);
+
+      const job = parsed.data.repair
+        ? await repairJob(parsed.data, user.id, rates)
+        : buildJob(parsed.data, user.id, rates);
+
       const balance = Number(profile.credit_balance ?? 0);
       const insufficient = () => new Response(
-        JSON.stringify({ error: 'insufficient_credits', balance, estimate }),
+        JSON.stringify({ error: 'insufficient_credits', balance, estimate: job.estimate }),
         { status: 402, headers: { ...corsHeaders, 'Content-Type': 'application/json' } },
       );
-      if (balance < estimate) return insufficient();
+      if (balance < job.estimate) return insufficient();
 
       const { data: reservationId, error: reserveErr } = await supabase.rpc('reserve_credits', {
-        p_user_id: user.id, p_amount: estimate, p_action: 'generation',
+        p_user_id: user.id, p_amount: job.estimate, p_action: job.action,
       });
       if (reserveErr) throw new Error(`reserve_credits: ${reserveErr.message}`);
       if (!reservationId) return insufficient();
@@ -325,7 +492,7 @@ export function createHandler(deps: HandlerDeps) {
       const enc = new TextEncoder();
       const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
       const writer = writable.getWriter();
-      const sse = async (obj: unknown) => {
+      const sse: Send = async (obj) => {
         try { await writer.write(enc.encode(`data: ${JSON.stringify(obj)}\n\n`)); } catch { /* client gone */ }
       };
       const hb = setInterval(() => { void sse({ type: 'heartbeat' }); }, 5_000);
@@ -334,72 +501,9 @@ export function createHandler(deps: HandlerDeps) {
         const total: TokenUsage = { input_tokens: 0, output_tokens: 0 };
         let settled = false;
         try {
-          void sse({ type: 'progress', mode: 'project', step: 'plan', pct: 2 });
-          const historyText = (history ?? [])
-            .filter((m) => m.role === 'user' || m.role === 'assistant')
-            .map((m) => `${m.role === 'user' ? 'User' : 'Assistant'}: ${m.content}`).join('\n');
-          const request = `${historyText ? `EARLIER IN THIS CHAT:\n${historyText}\n\n` : ''}REQUEST:\n${prompt}\n\n${briefText(options)}`;
+          const result = await job.run(sse, total);
 
-          const planCall = await callClaude(deps, PLAN_SYSTEM, request, BUILD.planOutputTokens, 0.9);
-          addUsage(total, planCall.usage);
-          const plan = parsePlan(planCall.text);
-
-          const groups = groupFiles([...new Set(plan.files.map((f) => f.path))]);
-          void sse({ type: 'progress', step: 'files', pct: 15, files: plan.files.map((f) => f.path) });
-          const planText = JSON.stringify(plan, null, 2);
-          const written: Record<string, string> = {};
-          let groupsDone = 0;
-          await Promise.all(groups.map(async (group) => {
-            const call = await callClaude(
-              deps, fileSystemPrompt(),
-              `${request}\n\nPLAN:\n${planText}\n\nWRITE THESE FILES: ${group.join(', ')}`,
-              BUILD.fileGroupOutputTokens, 0.7,
-            );
-            addUsage(total, call.usage);
-            const files = parseFiles(call.text);
-            for (const path of group) {
-              const src = files.get(path);
-              if (src === undefined) throw generationFailed(`The model did not write ${path}.`);
-              written[path] = src;
-            }
-            groupsDone++;
-            void sse({ type: 'progress', step: 'file', pct: 15 + Math.round((groupsDone / groups.length) * 75), written: group });
-          }));
-
-          void sse({ type: 'progress', step: 'assemble', pct: 95 });
-          const files: Record<string, string> = {};
-          for (const f of plan.files) files[f.path] = written[f.path];
-          validateFiles(files);
-
-          // ── Chat session ──
-          let resolvedSessionId: string | null = null;
-          if (sessionId) {
-            const { data: ex } = await supabase.from('chat_sessions').select('id')
-              .eq('id', sessionId).eq('user_id', user.id).maybeSingle();
-            if (ex) resolvedSessionId = ex.id;
-          }
-          if (!resolvedSessionId) {
-            const { data: created } = await supabase.from('chat_sessions')
-              .insert({ user_id: user.id, title: (plan.title || prompt).slice(0, 60), options: options ?? null })
-              .select('id').single();
-            resolvedSessionId = created?.id ?? null;
-          } else {
-            await supabase.from('chat_sessions').update({ updated_at: new Date().toISOString() }).eq('id', resolvedSessionId);
-          }
-
-          // ── Project + first version ──
-          const { data: project, error: projectErr } = await supabase.from('projects').insert({
-            user_id: user.id, session_id: resolvedSessionId, title: plan.title || null,
-            mode: 'free', options: options ?? null, status: 'pending',
-          }).select().single();
-          if (projectErr) throw new Error(projectErr.message);
-          const { data: version, error: versionErr } = await supabase.from('project_versions').insert({
-            project_id: project.id, user_id: user.id, files, label: 'Original',
-          }).select('id').single();
-          if (versionErr) throw new Error(versionErr.message);
-          await supabase.from('projects').update({ current_version_id: version.id }).eq('id', project.id);
-
-          // ── Settle to the real cost ──
+          // Settle to the real cost of every call.
           const creditsUsed = computeCredits(total, rates);
           const { error: settleErr } = await supabase.rpc('settle_credits', {
             p_ledger_id: reservationId,
@@ -413,12 +517,9 @@ export function createHandler(deps: HandlerDeps) {
           if (settleErr) console.error('[generate-project] settle_credits failed:', reservationId, settleErr.message);
           else settled = true;
 
-          await sse({
-            type: 'result', projectId: project.id, versionId: version.id, files, mode: 'free',
-            title: plan.title, sessionId: resolvedSessionId, creditsUsed,
-          });
+          await sse({ type: 'result', ...result, creditsUsed });
         } catch (err) {
-          console.error('[generate-project] build failed:', err instanceof Error ? err.message : String(err));
+          console.error('[generate-project] failed:', err instanceof Error ? err.message : String(err));
           if (!settled) {
             const { error: refundErr } = await supabase.rpc('refund_credits', { p_ledger_id: reservationId });
             if (refundErr) console.error('[generate-project] refund_credits failed:', reservationId, refundErr.message);
