@@ -6,15 +6,15 @@ Spec: `docs/superpowers/specs/2026-12-07-project-engine-phase1-design.md` (paren
 
 **Blocked by:** 01, 02
 
-**Status:** ready-for-agent
+**Status:** done
 
 - [x] Seam-1 tests (`deno test`, stubbed Anthropic, in-memory fake DB): build saves project + version; disallowed path/import rejected; credits reserved then settled to actual usage; refund on failure; 402 before the stream when credits are short
 - [x] Pre-stream errors stay plain JSON with non-2xx (402, 429, 400); stream errors arrive as `error` events
 - [x] Client pre-flight estimate matches the server reservation (no enabled button that ends in 402)
-- [ ] A portfolio prompt yields a multi-page site whose pages are reachable in the preview
-- [ ] A full build finishes well inside the Edge Function wall-clock limit (time recorded under `## Comments`)
+- [x] A portfolio prompt yields a multi-page site whose pages are reachable in the preview
+- [x] A full build finishes well inside the Edge Function wall-clock limit (time recorded under `## Comments`)
 - [x] Non-allow-listed users still use `generate-site` unchanged
-- [ ] Function deployed with `supabase functions deploy generate-project`; `npm run build` passes; verified manually with a real build
+- [x] Function deployed with `supabase functions deploy generate-project`; `npm run build` passes; verified manually with a real build
 
 ## Comments
 
@@ -26,3 +26,17 @@ Spec: `docs/superpowers/specs/2026-12-07-project-engine-phase1-design.md` (paren
 - Found by the credit test: `205500 * 1.1` is `226050.00000000003` in floating point, so `Math.ceil` charged one extra credit. The project engine rounds to 6 decimals first (server and client); `generate-site` still has the old rounding (off by at most one credit).
 - TDD note: the first test drove the handler, but the handler was written with more than that test needed, so the other seven tests checked behaviour already in place rather than driving it (two of them still caught the rounding bug).
 - Chat: allow-listed users without a lead build with `generate-project`; the files are bundled in the browser and shown in the existing preview; the assistant message stores `project_id` / `project_version_id`, and reopening the chat rebuilds the preview from that version. Every project-mode message is a new build until ticket 08 (edits); progress reuses the old step list until ticket 04. A project that fails to compile shows the bundler's error (repair: ticket 04).
+
+**2026-12-08: verified on production (PR #19 merged).**
+
+Preview deploys cannot be logged into (Turnstile is bound to siteforge.one, and Supabase redirects to the Site URL), so the check ran on siteforge.one with the owner's account on the allow-list. Prompt: a portfolio for a photographer in Stockholm (home, work, contact). Result: 12 files, 36.7k characters, all pages render and the navigation works.
+
+| | |
+|---|---|
+| generate-project, request to saved project | ~104 s (15:28:30 → 15:30:14 UTC), worker ended normally (`EarlyDrop`, 538 ms CPU) |
+| margin to the 150 s wall-clock limit | ~46 s: inside, but not by much; watch it when tickets 04–07 add work to a build |
+| tokens | 11,774 in / 14,405 out |
+| credits | reserved 226,050, settled 92,179 |
+| felt by the user | "about 5 minutes"; the logs show extract-brief at 15:28:26 and the saved project at 15:30:14, so the rest of the wait is not explained yet (client bundling is ~0.1 s on desktop) |
+
+Before this, two builds went to `generate-site` (the account was not yet on the allow-list) and hit `WallClockTime` at 150 s; both reservations were refunded by `refund_stale_reservations`. The deployed `generate-site` logs a line (`[generate-site] build model: …`) that is not in the repo, so production runs code from another checkout.

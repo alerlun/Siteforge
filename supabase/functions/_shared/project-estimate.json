@@ -1,5 +1,5 @@
 {
-  "_comment": "Credit reservation for a project build (generate-project). Read by the Edge Function and by src/lib/credits.js, so the client pre-flight and the server reservation are identical. A build is one plan call plus up to fileGroups parallel file-writing calls; output budgets are the calls' max_tokens. The reservation is settled to the real usage afterwards.",
+  "_comment": "Credit reservation for a project build (generate-project). Read by the Edge Function and by src/lib/credits.js, so the client pre-flight and the server reservation are identical. A build is one plan call plus up to fileGroups parallel file-writing calls; output budgets are the calls' max_tokens. The reservation is settled to the real usage afterwards. A repair (ticket 04) is one call that gets every project file and rewrites only the failing ones.",
   "build": {
     "baseInputTokens": 1500,
     "textCharsPerToken": 3,
@@ -7,5 +7,10 @@
     "fileGroups": 4,
     "fileGroupInputTokens": 6000,
     "fileGroupOutputTokens": 8000
+  },
+  "repair": {
+    "baseInputTokens": 2000,
+    "codeCharsPerToken": 3,
+    "outputTokens": 8000
   }
 }

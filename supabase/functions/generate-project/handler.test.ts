@@ -180,3 +180,64 @@ Deno.test('a request without a valid token answers 401', async () => {
   const { status } = await readResponse(await handler(projectRequest(PORTFOLIO_PROMPT, 'bad-token')));
   assertEquals(status, 401);
 });
+
+// ── Repair (ticket 04) ──────────────────────────────────────────────────────
+
+const PROJECT_ID = '11111111-1111-4111-8111-111111111111';
+
+function seedProject(db: ReturnType<typeof fakeDb>, files: Record<string, string>, owner = 'user-1') {
+  db.tables.projects.push({ id: PROJECT_ID, user_id: owner, mode: 'free', title: 'Anna Berg Photography', session_id: 'session-1', current_version_id: 'version-0' });
+  db.tables.project_versions.push({ id: 'version-0', project_id: PROJECT_ID, user_id: owner, files, label: 'Original' });
+}
+
+const BROKEN_WORK = 'export default function Work() { return <h1>Selected work</h1>; ';
+const FIXED_WORK = 'export default function Work() { return <h1>Selected work, fixed</h1>; }';
+const REPAIR_ERRORS = [{ file: 'src/pages/Work.jsx', line: 1, column: 60, message: 'Unexpected token' }];
+
+Deno.test('a repair request rewrites only the files named in the errors and saves a new version', async () => {
+  const db = fakeDb();
+  seedProject(db, { ...PORTFOLIO_FILES, 'src/pages/Work.jsx': BROKEN_WORK });
+  // The model also "rewrites" Home.jsx; that file had no error, so it must stay as it was.
+  const model = fakeAnthropic((): CannedCall => ({
+    text: writtenFiles({ 'src/pages/Work.jsx': FIXED_WORK, 'src/pages/Home.jsx': 'export default () => null;' }),
+    input: 4000, output: 600,
+  }));
+  const { handler } = handlerWith(db, model);
+
+  const { status, events } = await readResponse(await handler(projectRequest({
+    projectId: PROJECT_ID, repair: { errors: REPAIR_ERRORS },
+  })));
+
+  assertEquals(status, 200);
+  const result = events.find((e) => e.type === 'result');
+  assert(result, `no result event: ${JSON.stringify(events)}`);
+  assertEquals(result.projectId, PROJECT_ID);
+  assertEquals(result.files, { ...PORTFOLIO_FILES, 'src/pages/Work.jsx': FIXED_WORK });
+
+  assertEquals(db.tables.project_versions.length, 2);
+  const repaired = db.tables.project_versions.find((v) => v.id === result.versionId)!;
+  assertEquals(repaired.files, result.files);
+  assertEquals(repaired.project_id, PROJECT_ID);
+  assertEquals(db.tables.projects[0].current_version_id, result.versionId);
+  // The original version is untouched.
+  assertEquals(db.tables.project_versions[0].files['src/pages/Work.jsx'], BROKEN_WORK);
+
+  // Reserved and settled like an edit: 4000 in / 600 out -> (4000 + 3000) * 1.1 = 7700.
+  assertEquals(db.rpcCalls.map((c) => c.name), ['reserve_credits', 'settle_credits']);
+  assertEquals(db.rpcCalls[0].args.p_action, 'edit');
+  assertEquals(db.rpcCalls[1].args.p_credits, 7700);
+});
+
+Deno.test('a repair request for another user\'s project answers 404 before any AI call', async () => {
+  const db = fakeDb();
+  seedProject(db, PORTFOLIO_FILES, 'someone-else');
+  const { handler, model } = handlerWith(db);
+
+  const { status } = await readResponse(await handler(projectRequest({
+    projectId: PROJECT_ID, repair: { errors: REPAIR_ERRORS },
+  })));
+
+  assertEquals(status, 404);
+  assertEquals(model.requests.length, 0);
+  assertEquals(db.rpcCalls.length, 0);
+});
