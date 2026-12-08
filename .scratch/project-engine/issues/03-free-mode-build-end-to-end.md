@@ -37,6 +37,6 @@ Preview deploys cannot be logged into (Turnstile is bound to siteforge.one, and 
 | margin to the 150 s wall-clock limit | ~46 s: inside, but not by much; watch it when tickets 04–07 add work to a build |
 | tokens | 11,774 in / 14,405 out |
 | credits | reserved 226,050, settled 92,179 |
-| felt by the user | "about 5 minutes" from typing to preview (includes the brief card); the server part was under 2 minutes |
+| felt by the user | "about 5 minutes"; the logs show extract-brief at 15:28:26 and the saved project at 15:30:14, so the rest of the wait is not explained yet (client bundling is ~0.1 s on desktop) |
 
 Before this, two builds went to `generate-site` (the account was not yet on the allow-list) and hit `WallClockTime` at 150 s; both reservations were refunded by `refund_stale_reservations`. The deployed `generate-site` logs a line (`[generate-site] build model: …`) that is not in the repo, so production runs code from another checkout.
