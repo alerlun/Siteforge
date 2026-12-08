@@ -15,6 +15,7 @@ const Leads    = lazy(() => import('./pages/Leads.jsx'));
 const Stats    = lazy(() => import('./pages/Stats.jsx'));
 const Settings = lazy(() => import('./pages/Settings.jsx'));
 const Editor   = lazy(() => import('./pages/Editor.jsx'));
+const BundlerSpike = lazy(() => import('./pages/BundlerSpike.jsx'));
 import ProtectedRoute from './components/ProtectedRoute.jsx';
 import ConsentBanner from './components/ConsentBanner.jsx';
 import { initAnalytics, trackPageView } from './lib/analytics.js';
@@ -37,6 +38,8 @@ export default function App() {
       <Route path="/reset-password" element={<ResetPassword />} />
       <Route path="/privacy" element={<Privacy />} />
       <Route path="/terms" element={<Terms />} />
+      {/* Unlinked spike page for the project engine (ticket 01); no data, no API calls. */}
+      <Route path="/dev/bundler" element={<Suspense fallback={null}><BundlerSpike /></Suspense>} />
       <Route
         path="/app"
         element={

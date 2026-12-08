@@ -1,3 +1,5 @@
+import projectEstimate from '../../supabase/functions/_shared/project-estimate.json' with { type: 'json' };
+
 // Client-side credit config — mirrors the DB config table values.
 // Update here when you change the DB config rows.
 export const CREDIT_RATES = {
@@ -18,6 +20,9 @@ export const MONTHLY_ALLOWANCE = {
 // - generation: base prompt + chat history (~3 characters per token), a prompt-cache
 //   write (charged at 2x the input rate) and 10k output tokens;
 // - edit (chat): the whole site (~2.5 HTML characters per token) + prompt, 3k output;
+// - projectBuild: a project-engine build (generate-project): plan call + file-writing
+//   calls, sized by supabase/functions/_shared/project-estimate.json, which the server
+//   reads too. chars = chat history characters.
 // - elementEdit: the selected element (~2.5 characters per token) + the full 4096-token
 //   output budget.
 const HTML_CHARS_PER_TOKEN = 2.5;
@@ -38,6 +43,13 @@ const REFERENCE_IMAGE_TOKENS = 1600;
 // generation (own images / inspiration; capped like the server).
 export function estimateCredits(type = 'generation', chars = 0, images = {}) {
   let e;
+  if (type === 'projectBuild') {
+    const b = projectEstimate.build;
+    const input = b.baseInputTokens + Math.ceil(chars / b.textCharsPerToken) + b.fileGroups * b.fileGroupInputTokens;
+    const output = b.planOutputTokens + b.fileGroups * b.fileGroupOutputTokens;
+    // Rounded like the server (generate-project/handler.ts computeCredits).
+    return Math.ceil(Number(((input * CREDIT_RATES.inRate + output * CREDIT_RATES.outRate) * CREDIT_RATES.margin).toFixed(6)));
+  }
   if (type === 'edit') {
     e = { input: Math.ceil(chars / HTML_CHARS_PER_TOKEN) + EDIT_PROMPT_OVERHEAD_TOKENS, cacheWrite: 0, output: EDIT_OUTPUT_ESTIMATE };
   } else if (type === 'elementEdit') {

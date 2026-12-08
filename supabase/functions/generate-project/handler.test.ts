@@ -1,0 +1,182 @@
+// Seam 1: the generate-project handler as a black box (phase-1 spec, "Testing Decisions").
+// Anthropic is stubbed with canned plan and file responses; the database is in memory.
+// Run: deno test supabase/functions/generate-project/
+import { assertEquals, assert } from 'jsr:@std/assert@1';
+import { createHandler } from './handler.ts';
+import { fakeAnthropic, fakeDb, projectRequest, readResponse, type CannedCall } from './test-fakes.ts';
+
+const APP = `import { Routes, Route } from 'react-router-dom';
+import Home from './pages/Home.jsx';
+import Work from './pages/Work.jsx';
+export default function App() {
+  return <Routes><Route path="/" element={<Home />} /><Route path="/work" element={<Work />} /></Routes>;
+}`;
+const HOME = `import { motion } from 'framer-motion';
+export default function Home() { return <motion.h1>Anna Berg, photographer</motion.h1>; }`;
+const WORK = `export default function Work() { return <h1>Selected work</h1>; }`;
+
+const PORTFOLIO_FILES: Record<string, string> = {
+  'src/App.jsx': APP,
+  'src/pages/Home.jsx': HOME,
+  'src/pages/Work.jsx': WORK,
+};
+
+function planFor(files: Record<string, string>): string {
+  return JSON.stringify({
+    title: 'Anna Berg Photography',
+    designSystem: 'Warm stone palette, serif headings',
+    pages: [{ route: '/', name: 'Home' }, { route: '/work', name: 'Work' }],
+    files: Object.keys(files).map((path) => ({ path, purpose: `the ${path} file` })),
+  });
+}
+
+function writtenFiles(files: Record<string, string>): string {
+  return Object.entries(files).map(([path, src]) => `<<<FILE ${path}>>>\n${src}\n<<<END>>>`).join('\n\n');
+}
+
+// Plan first, then every file call "writes" all planned files (the handler keeps the
+// ones it asked that call for).
+function portfolioModel(files = PORTFOLIO_FILES, usage = { plan: [1000, 500], file: [2000, 3000] }) {
+  return fakeAnthropic((_body, n): CannedCall => n === 0
+    ? { text: planFor(files), input: usage.plan[0], output: usage.plan[1] }
+    : { text: writtenFiles(files), input: usage.file[0], output: usage.file[1] });
+}
+
+function handlerWith(db = fakeDb(), model = portfolioModel()) {
+  const handler = createHandler({
+    supabase: db.client,
+    anthropicFetch: model.fetch,
+    apiKey: 'test-key',
+    rateLimit: () => Promise.resolve(null),
+  });
+  return { handler, db, model };
+}
+
+const PORTFOLIO_PROMPT = { prompt: 'A portfolio for Anna Berg, a photographer: home and work pages' };
+
+Deno.test('free-mode build saves a project and its first version and returns the files', async () => {
+  const { handler, db } = handlerWith();
+
+  const { status, events } = await readResponse(await handler(projectRequest(PORTFOLIO_PROMPT)));
+
+  assertEquals(status, 200);
+  const result = events.find((e) => e.type === 'result');
+  assert(result, `no result event: ${JSON.stringify(events)}`);
+  assertEquals(result.files, PORTFOLIO_FILES);
+  assertEquals(result.mode, 'free');
+
+  assertEquals(db.tables.projects.length, 1);
+  const project = db.tables.projects[0];
+  assertEquals(project.id, result.projectId);
+  assertEquals(project.user_id, 'user-1');
+  assertEquals(project.mode, 'free');
+  assertEquals(project.current_version_id, result.versionId);
+
+  assertEquals(db.tables.project_versions.length, 1);
+  const version = db.tables.project_versions[0];
+  assertEquals(version.id, result.versionId);
+  assertEquals(version.project_id, project.id);
+  assertEquals(version.label, 'Original');
+  assertEquals(version.files, PORTFOLIO_FILES);
+});
+
+function rejected(events: unknown[]) {
+  return events.find((e) => (e as { type: string }).type === 'error') as { error: string; detail?: string } | undefined;
+}
+
+Deno.test('a file outside src/ is rejected, nothing is saved and the credits are refunded', async () => {
+  const files = { ...PORTFOLIO_FILES, 'vite.config.js': 'export default {}' };
+  const { handler, db } = handlerWith(fakeDb(), portfolioModel(files));
+
+  const { events } = await readResponse(await handler(projectRequest(PORTFOLIO_PROMPT)));
+
+  const error = rejected(events);
+  assertEquals(error?.error, 'invalid_output');
+  assert(error?.detail?.includes('vite.config.js'));
+  assertEquals(events.some((e) => e.type === 'result'), false);
+  assertEquals(db.tables.projects.length, 0);
+  assertEquals(db.tables.project_versions.length, 0);
+  assertEquals(db.rpcCalls.map((c) => c.name), ['reserve_credits', 'refund_credits']);
+});
+
+Deno.test('an import outside the library whitelist is rejected', async () => {
+  const files = { ...PORTFOLIO_FILES, 'src/pages/Work.jsx': `import { Camera } from 'lucide-react';\n${WORK}` };
+  const { handler, db } = handlerWith(fakeDb(), portfolioModel(files));
+
+  const { events } = await readResponse(await handler(projectRequest(PORTFOLIO_PROMPT)));
+
+  const error = rejected(events);
+  assertEquals(error?.error, 'invalid_output');
+  assert(error?.detail?.includes('lucide-react'));
+  assert(error?.detail?.includes('src/pages/Work.jsx'));
+  assertEquals(db.tables.projects.length, 0);
+  assertEquals(db.rpcCalls.at(-1)?.name, 'refund_credits');
+});
+
+Deno.test('credits are reserved up front and settled to the summed usage of every call', async () => {
+  // Plan: 1000 in / 500 out. Three files -> three file calls of 2000 in / 3000 out each.
+  // input 7000, output 9500 -> (7000 * 1 + 9500 * 5) * 1.1 = 59950 credits.
+  const { handler, db } = handlerWith();
+
+  const { events } = await readResponse(await handler(projectRequest(PORTFOLIO_PROMPT)));
+
+  assertEquals(db.rpcCalls.map((c) => c.name), ['reserve_credits', 'settle_credits']);
+  const [reserve, settle] = db.rpcCalls;
+  assertEquals(reserve.args.p_user_id, 'user-1');
+  // (1500 + 4 * 6000 + (4000 + 4 * 8000) * 5) * 1.1 for a build without chat history
+  assertEquals(reserve.args.p_amount, 226050);
+  assertEquals(settle.args.p_ledger_id, 'reservation-1');
+  assertEquals(settle.args.p_credits, 59950);
+  assertEquals(settle.args.p_input_tokens, 7000);
+  assertEquals(settle.args.p_output_tokens, 9500);
+  assertEquals(events.find((e) => e.type === 'result')?.creditsUsed, 59950);
+});
+
+Deno.test('an upstream failure refunds the reservation and arrives as an error event', async () => {
+  const model = fakeAnthropic(() => 529);
+  const { handler, db } = handlerWith(fakeDb(), model);
+
+  const res = await handler(projectRequest(PORTFOLIO_PROMPT));
+  const { status, events } = await readResponse(res);
+
+  assertEquals(status, 200); // the stream had started
+  assert(rejected(events));
+  assertEquals(db.rpcCalls.map((c) => c.name), ['reserve_credits', 'refund_credits']);
+  assertEquals(db.tables.projects.length, 0);
+});
+
+Deno.test('too few credits answers 402 as plain JSON before any AI call', async () => {
+  const { handler, db, model } = handlerWith(fakeDb({ balance: 1000 }));
+
+  const { status, json } = await readResponse(await handler(projectRequest(PORTFOLIO_PROMPT)));
+
+  assertEquals(status, 402);
+  assertEquals(json.error, 'insufficient_credits');
+  assertEquals(json.estimate, 226050);
+  assertEquals(model.requests.length, 0);
+  assertEquals(db.rpcCalls.length, 0);
+});
+
+Deno.test('invalid input answers 400 and a rate-limited caller 429, both plain JSON', async () => {
+  const { handler } = handlerWith();
+  const bad = await readResponse(await handler(projectRequest({ prompt: '' })));
+  assertEquals(bad.status, 400);
+  assertEquals(bad.json.error, 'invalid_input');
+
+  const db = fakeDb();
+  const limited = createHandler({
+    supabase: db.client,
+    anthropicFetch: portfolioModel().fetch,
+    apiKey: 'test-key',
+    rateLimit: () => Promise.resolve(new Response(JSON.stringify({ error: 'rate_limited' }), { status: 429, headers: { 'Content-Type': 'application/json' } })),
+  });
+  const res = await readResponse(await limited(projectRequest(PORTFOLIO_PROMPT)));
+  assertEquals(res.status, 429);
+  assertEquals(db.rpcCalls.length, 0);
+});
+
+Deno.test('a request without a valid token answers 401', async () => {
+  const { handler } = handlerWith();
+  const { status } = await readResponse(await handler(projectRequest(PORTFOLIO_PROMPT, 'bad-token')));
+  assertEquals(status, 401);
+});

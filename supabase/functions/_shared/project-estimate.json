@@ -1,0 +1,11 @@
+{
+  "_comment": "Credit reservation for a project build (generate-project). Read by the Edge Function and by src/lib/credits.js, so the client pre-flight and the server reservation are identical. A build is one plan call plus up to fileGroups parallel file-writing calls; output budgets are the calls' max_tokens. The reservation is settled to the real usage afterwards.",
+  "build": {
+    "baseInputTokens": 1500,
+    "textCharsPerToken": 3,
+    "planOutputTokens": 4000,
+    "fileGroups": 4,
+    "fileGroupInputTokens": 6000,
+    "fileGroupOutputTokens": 8000
+  }
+}

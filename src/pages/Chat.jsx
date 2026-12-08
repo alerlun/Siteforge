@@ -4,6 +4,7 @@ import { useAuth, isProUser } from '../lib/auth.jsx';
 import { supabase } from '../lib/supabase.js';
 import { callFunction } from '../lib/api.js';
 import { downloadHtml } from '../lib/utils.js';
+import { getBrowserBundler } from '../lib/bundler/browser.js';
 import { estimateCredits, formatCredits, formatCreditsShort, MONTHLY_ALLOWANCE } from '../lib/credits.js';
 import SaleModal from '../components/SaleModal.jsx';
 import SessionsPanel from '../components/SessionsPanel.jsx';
@@ -41,6 +42,24 @@ function historyFor(messages) {
     .map((m) => ({ role: m.role, content: String(m.content ?? '').slice(0, HISTORY_MAX_CHARS) }));
 }
 
+// Project engine (generate-project): compiles the project's files into one HTML document
+// for the preview and download. A project that does not compile is reported as an error;
+// the automatic repair step comes with ticket 04.
+async function bundleProject(files) {
+  const bundler = await getBrowserBundler();
+  const out = await bundler.bundle(files);
+  if (out.errors) {
+    const e = out.errors[0];
+    const where = e.file ? ` (${e.file}${e.line ? `:${e.line}` : ''})` : '';
+    throw new Error(`The site was built but could not be compiled${where}: ${e.message}`);
+  }
+  return out.html;
+}
+
+// generate-project progress steps shown on the existing build step list until ticket 04
+// gives the project engine its own.
+const PROJECT_STEP_TO_BUILD_STEP = { plan: 'concept', files: 'layout', file: 'copy', assemble: 'final' };
+
 function useMobile() {
   const [mobile, setMobile] = useState(() => window.innerWidth < 768);
   useEffect(() => {
@@ -52,7 +71,7 @@ function useMobile() {
 }
 
 export default function Chat() {
-  const { user, profile, refreshProfile } = useAuth();
+  const { user, profile, refreshProfile, pipeline } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
   const initialPrompt = location.state?.prompt ?? '';
@@ -142,7 +161,13 @@ export default function Chat() {
   const monthlyAllowance = MONTHLY_ALLOWANCE[isPro ? 'pro' : 'free'];
   // With a site on screen the message is usually an edit; the server classifies it and
   // answers 402 if it turns out to be a (more expensive) new build the balance can't cover.
-  const genEstimate = html
+  // Allow-listed users build free-mode projects with generate-project (ticket 03); a lead's
+  // chat (business mode) stays on generate-site until ticket 06. In ticket 03 every
+  // project-mode message is a new build; chat edits of projects come with ticket 08.
+  const projectMode = pipeline === 'project' && !leadId;
+  const genEstimate = projectMode
+    ? estimateCredits('projectBuild', historyFor(messages).reduce((n, m) => n + m.content.length, 0))
+    : html
     ? estimateCredits('edit', html.length)
     : estimateCredits('generation', historyFor(messages).reduce((n, m) => n + m.content.length, 0), imageCounts);
   const planLabel = isPro ? '[PRO]' : '[FREE]';
@@ -258,7 +283,21 @@ export default function Chat() {
       (msgs ?? []).map((m) => ({ role: m.role, content: m.content, siteId: m.site_id })),
     );
     const site = sites?.[0];
-    if (site) {
+    // The newest message that produced something decides what the preview shows: a
+    // project version (project engine) or the legacy site.
+    const lastBuilt = [...(msgs ?? [])].reverse().find((m) => m.site_id || m.project_version_id);
+    if (lastBuilt?.project_version_id) {
+      const { data: version } = await supabase.from('project_versions').select('files')
+        .eq('id', lastBuilt.project_version_id).maybeSingle();
+      if (version?.files) {
+        try {
+          const built = await bundleProject(version.files);
+          if (selectingRef.current === id) setHtml(built);
+        } catch (e) {
+          if (selectingRef.current === id) setError(e.message);
+        }
+      }
+    } else if (site) {
       setLatestSite(site);
       setHtml(site.html_output ?? '');
     }
@@ -484,6 +523,7 @@ export default function Chat() {
     if (busy) return false;
     setError('');
     setLimitHit(false);
+    if (projectMode) estimate = estimateCredits('projectBuild', historyFor(messages).reduce((n, m) => n + m.content.length, 0));
     if (creditBalance < estimate) {
       setLimitHit(true);
       return false;
@@ -521,7 +561,19 @@ export default function Chat() {
     try {
       const opts = optionsPayload(sentOptions);
       const business = opts?.business;
-      const data = await callFunction('generate-site', {
+      const data = projectMode ? await (async () => {
+        const res = await callFunction('generate-project', {
+          prompt: userContent,
+          options: opts,
+          history,
+          sessionId: activeSessionId,
+        }, {
+          onEvent: (ev) => setProgress((prev) => ({
+            mode: 'build', step: PROJECT_STEP_TO_BUILD_STEP[ev.step] ?? prev?.step ?? 'brief', attempt: prev?.attempt ?? 0,
+          })),
+        });
+        return { sessionId: res.sessionId, site: null, edited: false, html: await bundleProject(res.files), project: res };
+      })() : await callFunction('generate-site', {
         prompt: userContent,
         options: opts,
         action: action ?? null,
@@ -555,7 +607,9 @@ export default function Chat() {
       const newSessionId = data.sessionId;
       const site = data.site;
       const reviewedNote = data.reviewed ? ' (reviewed)' : '';
-      const assistantContent = data.edited
+      const assistantContent = data.project
+        ? `Built "${data.project.title || 'your site'}".`
+        : data.edited
         ? `Updated the site${reviewedNote}.`
         : site?.business_name
           ? `Generated site for "${site.business_name}"${reviewedNote}.`
@@ -602,6 +656,8 @@ export default function Chat() {
           role: 'assistant',
           content: assistantContent,
           site_id: site?.id ?? null,
+          project_id: data.project?.projectId ?? null,
+          project_version_id: data.project?.versionId ?? null,
         }));
       }
       if (historySaveFailed) {
@@ -646,7 +702,9 @@ export default function Chat() {
 
   const hasSite = Boolean(html);
   const chipChanges = chipCard ? optionChanges(builtOptions ?? defaultOptions(null), options) : null;
-  const rebuildEstimate = estimateCredits('generation', historyFor(messages).reduce((n, m) => n + m.content.length, 0), imageCounts);
+  const rebuildEstimate = projectMode
+    ? estimateCredits('projectBuild', historyFor(messages).reduce((n, m) => n + m.content.length, 0))
+    : estimateCredits('generation', historyFor(messages).reduce((n, m) => n + m.content.length, 0), imageCounts);
   const applyEstimate = estimateCredits('edit', html.length);
 
   // Divider drag: the chat column follows the pointer up to the preview's minimum width;
