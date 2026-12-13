@@ -14,6 +14,7 @@ const handler = apiKey
     apiKey,
     rateLimit: (key) => enforce('generate', key),
     model: Deno.env.get('ANTHROPIC_PROJECT_MODEL') ?? Deno.env.get('ANTHROPIC_MODEL') ?? undefined,
+    smallModel: Deno.env.get('ANTHROPIC_CLASSIFY_MODEL') ?? undefined,
   })
   : () => Promise.resolve(errorResponse(500, 'api_key_missing'));
 

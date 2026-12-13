@@ -389,3 +389,158 @@ Deno.test("the reservation includes the caller's own images, not other users'", 
   // 226050 for a build without history, plus 2 own images × 350 tokens × 1.1 margin.
   assertEquals(db.rpcCalls[0], { name: 'reserve_credits', args: { p_user_id: 'user-1', p_amount: 226820, p_action: 'generation' } });
 });
+
+// ─── Chat edits (ticket 08) ─────────────────────────────────────────────────
+
+// Call 0 is the classifier; call 1 the edit, answering with file operations.
+function editModel(label: string, operations: string, usage = { input: 3000, output: 400 }) {
+  return fakeAnthropic((_body, n): CannedCall => n === 0
+    ? { text: label, input: 150, output: 3 }
+    : { text: operations, input: usage.input, output: usage.output });
+}
+
+function editHandler(db: ReturnType<typeof fakeDb>, model: ReturnType<typeof fakeAnthropic>) {
+  return createHandler({
+    supabase: db.client,
+    anthropicFetch: model.fetch,
+    apiKey: 'test-key',
+    rateLimit: () => Promise.resolve(null),
+    model: 'big-model',
+    smallModel: 'small-model',
+  });
+}
+
+const RETITLE_WORK = `<<<EDIT src/pages/Work.jsx>>>
+<<<<<<< SEARCH
+return <h1>Selected work</h1>;
+=======
+return <h1>Recent projects</h1>;
+>>>>>>> REPLACE
+<<<END>>>`;
+
+Deno.test('a small chat edit runs on the small model, changes one file and saves one new version', async () => {
+  const db = fakeDb();
+  seedProject(db, PORTFOLIO_FILES);
+  const model = editModel('EDIT_SMALL', RETITLE_WORK);
+
+  const { events } = await readResponse(await editHandler(db, model)(projectRequest({
+    prompt: 'Rename the work heading to Recent projects', projectId: PROJECT_ID,
+  })));
+
+  const result = events.find((e) => e.type === 'result');
+  assert(result, `no result event: ${JSON.stringify(events)}`);
+  assertEquals(model.requests[0].model, 'small-model'); // the classifier
+  assertEquals(model.requests[1].model, 'small-model');
+  assertEquals(result.files['src/pages/Work.jsx'], WORK.replace('Selected work', 'Recent projects'));
+  assertEquals(result.files['src/App.jsx'], APP);
+  assertEquals(result.files['src/pages/Home.jsx'], HOME);
+
+  assertEquals(db.tables.projects.length, 1);
+  assertEquals(db.tables.project_versions.length, 2);
+  const version = db.tables.project_versions.find((v) => v.id === result.versionId)!;
+  assertEquals(version.files, result.files);
+  assertEquals(version.label, 'Rename the work heading to Recent projects');
+  assertEquals(db.tables.projects[0].current_version_id, result.versionId);
+});
+
+Deno.test('a large chat edit runs on the main model and can add a page', async () => {
+  const db = fakeDb();
+  seedProject(db, PORTFOLIO_FILES);
+  const ABOUT = 'export default function About() { return <h1>About Anna</h1>; }';
+  const ops = `<<<FILE src/pages/About.jsx>>>
+${ABOUT}
+<<<END>>>
+<<<EDIT src/App.jsx>>>
+<<<<<<< SEARCH
+import Work from './pages/Work.jsx';
+=======
+import Work from './pages/Work.jsx';
+import About from './pages/About.jsx';
+>>>>>>> REPLACE
+<<<<<<< SEARCH
+<Route path="/work" element={<Work />} />
+=======
+<Route path="/work" element={<Work />} /><Route path="/about" element={<About />} />
+>>>>>>> REPLACE
+<<<END>>>`;
+  const model = editModel('EDIT_LARGE', ops);
+
+  const { events } = await readResponse(await editHandler(db, model)(projectRequest({ prompt: 'Add an about page', projectId: PROJECT_ID })));
+
+  const result = events.find((e) => e.type === 'result');
+  assert(result, `no result event: ${JSON.stringify(events)}`);
+  assertEquals(model.requests[1].model, 'big-model');
+  assertEquals(result.files['src/pages/About.jsx'], ABOUT);
+  assert(result.files['src/App.jsx'].includes(`import About from './pages/About.jsx';`));
+  assert(result.files['src/App.jsx'].includes('<Route path="/about" element={<About />} />'));
+  assertEquals(result.files['src/pages/Home.jsx'], HOME);
+  assertEquals(result.files['src/pages/Work.jsx'], WORK);
+});
+
+Deno.test('an edit that does not match the files fails with edit_failed, saves nothing and charges only what it used', async () => {
+  const db = fakeDb();
+  seedProject(db, PORTFOLIO_FILES);
+  const model = editModel('EDIT_SMALL', RETITLE_WORK.replace('Selected work', 'A heading that is not there'));
+
+  const { events } = await readResponse(await editHandler(db, model)(projectRequest({ prompt: 'Rename the heading', projectId: PROJECT_ID })));
+
+  const error = rejected(events);
+  assertEquals(error?.error, 'edit_failed');
+  assert(error?.detail?.includes('src/pages/Work.jsx'), error?.detail);
+  assertEquals(db.tables.project_versions.length, 1);
+  assertEquals(db.tables.projects[0].current_version_id, 'version-0');
+  // Classifier 150 in / 3 out plus edit 3000 in / 400 out: (3150 + 403 × 5) × 1.1 = 5681.5.
+  assertEquals(db.rpcCalls.map((c) => c.name), ['reserve_credits', 'settle_credits']);
+  assertEquals(db.rpcCalls[1].args.p_credits, 5682);
+});
+
+Deno.test('NEW in a chat with a project builds a second project in the same chat', async () => {
+  const SESSION_ID = '44444444-4444-4444-8444-444444444444';
+  const db = fakeDb();
+  db.tables.chat_sessions.push({ id: SESSION_ID, user_id: 'user-1' });
+  seedProject(db, PORTFOLIO_FILES);
+  const model = fakeAnthropic((_body, n): CannedCall => n === 0
+    ? { text: 'NEW', input: 150, output: 3 }
+    : n === 1
+    ? { text: planFor(PORTFOLIO_FILES), input: 1000, output: 500 }
+    : { text: writtenFiles(PORTFOLIO_FILES), input: 2000, output: 3000 });
+
+  const { events } = await readResponse(await editHandler(db, model)(projectRequest({
+    prompt: 'Now make a site for my brother, a carpenter', projectId: PROJECT_ID, sessionId: SESSION_ID,
+  })));
+
+  const result = events.find((e) => e.type === 'result');
+  assert(result, `no result event: ${JSON.stringify(events)}`);
+  assertEquals(db.tables.projects.length, 2);
+  const second = db.tables.projects.find((p) => p.id === result.projectId)!;
+  assert(second.id !== PROJECT_ID);
+  assertEquals(second.session_id, SESSION_ID);
+  assertEquals(db.tables.projects.find((p) => p.id === PROJECT_ID)!.current_version_id, 'version-0');
+});
+
+Deno.test("action 'edit' (Apply changes, a chip) is never turned into a new project", async () => {
+  const db = fakeDb();
+  seedProject(db, PORTFOLIO_FILES);
+  const model = editModel('NEW', RETITLE_WORK);
+
+  const { events } = await readResponse(await editHandler(db, model)(projectRequest({
+    prompt: 'Rename the work heading to Recent projects', projectId: PROJECT_ID, action: 'edit',
+  })));
+
+  const result = events.find((e) => e.type === 'result');
+  assert(result, `no result event: ${JSON.stringify(events)}`);
+  assertEquals(result.projectId, PROJECT_ID);
+  assertEquals(db.tables.projects.length, 1);
+  assertEquals(model.requests[1].model, 'big-model');
+});
+
+Deno.test('the edit reservation matches the client pre-flight estimate', async () => {
+  const { estimateCredits } = await import('../../../src/lib/credits.js');
+  const chars = Object.values(PORTFOLIO_FILES).reduce((n, src) => n + src.length, 0);
+  for (const [label, type] of [['EDIT_SMALL', 'projectEditSmall'], ['EDIT_LARGE', 'projectEditLarge']]) {
+    const db = fakeDb();
+    seedProject(db, PORTFOLIO_FILES);
+    await readResponse(await editHandler(db, editModel(label, RETITLE_WORK))(projectRequest({ prompt: 'Change it', projectId: PROJECT_ID })));
+    assertEquals(db.rpcCalls[0].args.p_amount, estimateCredits(type, chars), label);
+  }
+});

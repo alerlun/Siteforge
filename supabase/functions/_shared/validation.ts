@@ -89,6 +89,9 @@ export const generateProjectSchema = z.object({
   leadId: z.string().uuid().optional().nullable(),
   // The chat's uploaded images (ticket 07); the server keeps only the caller's own.
   assetIds: z.array(z.string().uuid()).max(40).optional().nullable(),
+  // With a projectId and a prompt the message is classified as an edit or a new project
+  // (ticket 08); 'build' (the brief card) skips the classifier and builds a new project.
+  action: z.enum(['build', 'edit']).optional().nullable(),
   history: z
     .array(z.object({ role: z.enum(['user', 'assistant', 'system']), content: z.string().max(4000) }))
     .max(40)

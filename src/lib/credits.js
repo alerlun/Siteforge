@@ -23,6 +23,9 @@ export const MONTHLY_ALLOWANCE = {
 // - projectBuild: a project-engine build (generate-project): plan call + file-writing
 //   calls, sized by supabase/functions/_shared/project-estimate.json, which the server
 //   reads too. chars = chat history characters.
+// - projectEditSmall / projectEditLarge: a chat edit of a project (classifier + one edit
+//   call on the small or the main model), from the same file. chars = all source
+//   characters of the project on screen.
 // - elementEdit: the selected element (~2.5 characters per token) + the full 4096-token
 //   output budget.
 const HTML_CHARS_PER_TOKEN = 2.5;
@@ -52,6 +55,12 @@ export function estimateCredits(type = 'generation', chars = 0, images = {}) {
     const output = b.planOutputTokens + b.fileGroups * b.fileGroupOutputTokens;
     // Rounded like the server (generate-project/handler.ts computeCredits).
     return Math.ceil(Number(((input * CREDIT_RATES.inRate + output * CREDIT_RATES.outRate) * CREDIT_RATES.margin).toFixed(6)));
+  }
+  if (type === 'projectEditSmall' || type === 'projectEditLarge') {
+    const e = type === 'projectEditSmall' ? projectEstimate.editSmall : projectEstimate.editLarge;
+    const input = e.baseInputTokens + Math.ceil(chars / e.codeCharsPerToken);
+    // Rounded like the server (generate-project/handler.ts projectEditEstimate).
+    return Math.ceil(Number(((input * CREDIT_RATES.inRate + e.outputTokens * CREDIT_RATES.outRate) * CREDIT_RATES.margin).toFixed(6)));
   }
   if (type === 'edit') {
     e = { input: Math.ceil(chars / HTML_CHARS_PER_TOKEN) + EDIT_PROMPT_OVERHEAD_TOKENS, cacheWrite: 0, output: EDIT_OUTPUT_ESTIMATE };
