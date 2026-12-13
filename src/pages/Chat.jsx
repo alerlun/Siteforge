@@ -404,7 +404,9 @@ export default function Chat() {
     setLatestSite(null);
     setError('');
     setLimitHit(false);
-    setOptions(defaultOptions(initialMeta));
+    // A new chat starts empty: the lead the page was opened with belongs to that lead's
+    // own chat, not to every chat started afterwards.
+    setOptions(defaultOptions(null));
     resetImages();
   }
 
