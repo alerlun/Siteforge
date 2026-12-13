@@ -6,12 +6,12 @@ Spec: `docs/superpowers/specs/2026-12-07-project-engine-phase1-design.md` (paren
 
 **Blocked by:** 03
 
-**Status:** ready-for-agent
+**Status:** done
 
 - [x] Seam-1 test: placeholders in written files are replaced by the asset URLs; only the caller's own assets are used
 - [x] Credit estimate includes image tokens on server and client alike
-- [ ] A build with an uploaded logo and hero shows them in the preview
-- [ ] `npm run build` passes; verified manually
+- [x] A build with an uploaded logo and hero shows them in the preview
+- [x] `npm run build` passes; verified manually
 
 ## Comments
 
@@ -24,3 +24,5 @@ Spec: `docs/superpowers/specs/2026-12-07-project-engine-phase1-design.md` (paren
 - The project rules' "no image URLs" now makes an exception for the listed placeholders.
 - Seam 1: 18 tests. New: placeholders become the caller's own URLs (logo `<img>`, hero `backgroundImage`), an invented placeholder's `<img>` is dropped, the model saw the own 512 px images and never another user's; the reservation counts only own images (green at once, implemented in the same step).
 - Client: Chat sends `assetIds` to generate-project and passes the image counts to the project estimates.
+
+**2026-12-13: done.** `generate-project` deployed, PR #25 merged (75ad866), Vercel production green. Verified on siteforge.one by the user: a build with an uploaded logo and hero showed both in the preview.
