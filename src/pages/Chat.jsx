@@ -2,6 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useAuth, isProUser } from '../lib/auth.jsx';
 import { supabase } from '../lib/supabase.js';
+import { restoreProjectVersion } from '../lib/projectVersions.js';
+import ProjectHistory from '../components/ProjectHistory.jsx';
 import { callFunction } from '../lib/api.js';
 import { downloadHtml } from '../lib/utils.js';
 import { getBrowserBundler } from '../lib/bundler/browser.js';
@@ -152,8 +154,9 @@ export default function Chat() {
   const [builtOptions, setBuiltOptions] = useState(null);
   const [leadId, setLeadId] = useState(initialLeadId);
   const [html, setHtml] = useState('');
-  // The project on screen ({ id, files }), null for a legacy site or none. A chat message
-  // with a project on screen is sent as an edit of it (ticket 08).
+  // The project on screen ({ id, versionId, files }), null for a legacy site or none. A
+  // chat message with a project on screen is sent as an edit of it (ticket 08); History
+  // lists and restores its versions (ticket 09).
   const [shownProject, setShownProject] = useState(null);
   const [previewUrl, setPreviewUrl] = useState('');
   const [latestSite, setLatestSite] = useState(null);
@@ -320,7 +323,7 @@ export default function Chat() {
       if (version?.files) {
         const out = await bundleProject(version.files).catch((e) => ({ errors: [{ message: e.message }] }));
         if (selectingRef.current === id) {
-          setShownProject({ id: lastBuilt.project_id, files: version.files });
+          setShownProject({ id: lastBuilt.project_id, versionId: proj?.current_version_id ?? lastBuilt.project_version_id, files: version.files });
           if (out.html) setHtml(out.html);
           else setProjectFailure({ projectId: lastBuilt.project_id, sessionId: id, title: null, errors: out.errors });
         }
@@ -577,6 +580,33 @@ export default function Chat() {
     }
   }
 
+  // History → Restore: adds a copy of the old version as the newest one and shows it.
+  // Free (no AI). The chat gets a note pointing at the restored version.
+  async function restoreVersion(versionId) {
+    const project = shownProject;
+    if (!project || busy) return;
+    setError('');
+    const restored = await restoreProjectVersion(supabase, { projectId: project.id, versionId, userId: user.id });
+    const out = await bundleProject(restored.files).catch((e) => ({ errors: [{ message: e.message }] }));
+    setShownProject({ id: project.id, versionId: restored.versionId, files: restored.files });
+    if (out.html) {
+      setHtml(out.html);
+      setProjectFailure(null);
+    } else {
+      setHtml('');
+      setProjectFailure({ projectId: project.id, sessionId: activeSessionId, title: null, errors: out.errors });
+    }
+    const content = `${restored.label}.`;
+    setMessages((prev) => [...prev, { role: 'assistant', content }]);
+    if (activeSessionId) {
+      const { error: saveErr } = await supabase.from('chat_messages').insert({
+        session_id: activeSessionId, user_id: user.id, role: 'assistant', content,
+        project_id: project.id, project_version_id: restored.versionId,
+      });
+      if (saveErr) console.error('[chat] message not saved', saveErr);
+    }
+  }
+
   // Retry button on the failure card: one more repair of the current version.
   async function retryProjectRepair() {
     const failure = projectFailure;
@@ -600,7 +630,7 @@ export default function Chat() {
         if (saveErr) console.error('[chat] message not saved', saveErr);
       }
       setMessages((prev) => [...prev, { role: 'assistant', content }]);
-      setShownProject({ id: fixed.projectId, files: fixed.files });
+      setShownProject({ id: fixed.projectId, versionId: fixed.versionId, files: fixed.files });
       if (out.html) {
         setHtml(out.html);
         setProjectFailure(null);
@@ -783,7 +813,7 @@ export default function Chat() {
       }
 
       setHtml(data.html);
-      setShownProject(data.project ? { id: data.project.projectId, files: data.project.files } : null);
+      setShownProject(data.project ? { id: data.project.projectId, versionId: data.project.versionId, files: data.project.files } : null);
       setProjectFailure(data.failure ?? null);
       setLatestSite(site);
       // A build uses every option; an edit (chip or typed) was sent with these options.
@@ -1219,6 +1249,9 @@ export default function Chat() {
                   >
                     Hide →
                   </button>
+                )}
+                {shownProject && (
+                  <ProjectHistory project={shownProject} onRestore={restoreVersion} disabled={busy} />
                 )}
                 <button
                   className="btn text-xs px-2 py-1"
