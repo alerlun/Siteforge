@@ -70,6 +70,7 @@ Deno.test('free-mode build saves a project and its first version and returns the
   assertEquals(project.id, result.projectId);
   assertEquals(project.user_id, 'user-1');
   assertEquals(project.mode, 'free');
+  assertEquals(project.lead_id ?? null, null);
   assertEquals(project.current_version_id, result.versionId);
 
   assertEquals(db.tables.project_versions.length, 1);
@@ -296,4 +297,44 @@ Deno.test('brand colour, tone, sections, language and the site type fields reach
       assert(text.includes(expected), `missing "${expected}"`);
     }
   }
+});
+
+const LEAD_ID = '22222222-2222-4222-8222-222222222222';
+
+// The locked marketing-site order must reach the model in this order (spec, Q5/Q6).
+function assertLockedOrder(text: string) {
+  const at = ['hero', 'trust', 'services', 'testimonial', 'CTA', 'footer'].map((w) => text.indexOf(w));
+  assert(at.every((i) => i >= 0), `missing a locked section: ${at}`);
+  assert(at.every((i, k) => k === 0 || i > at[k - 1]), `sections out of order: ${at}`);
+}
+
+Deno.test('a build with a leadId runs in business mode with the locked sections and stores the lead', async () => {
+  const db = fakeDb();
+  db.tables.leads = [{ id: LEAD_ID, user_id: 'user-1', name: 'Blue Leaf Coffee' }];
+  const { handler, model } = handlerWith(db);
+
+  const { events } = await readResponse(await handler(projectRequest({ prompt: 'Website for Blue Leaf Coffee', leadId: LEAD_ID })));
+
+  const result = events.find((e) => e.type === 'result');
+  assert(result, `no result event: ${JSON.stringify(events)}`);
+  assertEquals(result.mode, 'business');
+  const project = db.tables.projects[0];
+  assertEquals(project.mode, 'business');
+  assertEquals(project.lead_id, LEAD_ID);
+  assertEquals(db.tables.chat_sessions[0].lead_id, LEAD_ID);
+  assertLockedOrder(JSON.stringify(model.requests[0].system));
+});
+
+Deno.test("a leadId that is not the caller's lead is a 404 before any credits or AI call", async () => {
+  const db = fakeDb();
+  db.tables.leads = [{ id: LEAD_ID, user_id: 'someone-else' }];
+  const { handler, model } = handlerWith(db);
+
+  const { status, json } = await readResponse(await handler(projectRequest({ prompt: 'Website for Blue Leaf Coffee', leadId: LEAD_ID })));
+
+  assertEquals(status, 404);
+  assertEquals(json.error, 'lead_not_found');
+  assertEquals(model.requests.length, 0);
+  assertEquals(db.rpcCalls.length, 0);
+  assertEquals(db.tables.projects.length, 0);
 });

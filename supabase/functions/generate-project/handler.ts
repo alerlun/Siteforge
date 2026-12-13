@@ -150,11 +150,26 @@ function briefText(options: GenerateOptions | null | undefined): string {
   return parts.join('\n\n');
 }
 
-const PLAN_SYSTEM = `You are a senior product designer and React developer planning a multi-page website for a freelancer or small business. The site will be written by other developers from your plan, file by file, so the plan must be precise.
+type Mode = 'business' | 'free';
+
+// Business mode (a chat started from a lead): today's locked marketing-site rules from
+// generate-site, adapted to components and pages (spec, Q5/Q6).
+const BUSINESS_RULES = `BUSINESS MODE: a marketing site for the local business in the brief, built to win it as a client.
+- The home page (src/pages/Home.jsx) has these sections in exactly this order: hero (bold value prop) → trust/stats → services → testimonial → CTA → footer. Make each section its own component in src/components/. Extra sections the user asked for go between the testimonial and the CTA.
+- 1 to 3 pages. The home page carries the full order above; add a page (for example services in detail, or contact) only if it helps the business. Every page shares the same navigation and footer.
+- Unique to THIS business: derive the palette, voice and copy from its name, type and location. No generic industry defaults.
+- Write real, specific marketing copy, like a copywriter who studied this business. Not "We are committed to excellence."
+- Show the phone, address and opening hours exactly as written in the brief. Never invent contact details.`;
+
+const FREE_RULES = `Free mode: there is no fixed section list. Choose pages and sections that suit the request (a portfolio needs work samples, an about section and contact details; an event needs date, place and programme; and so on). 2 to 5 pages.`;
+
+const modeRules = (mode: Mode) => (mode === 'business' ? BUSINESS_RULES : FREE_RULES);
+
+const planSystem = (mode: Mode) => `You are a senior product designer and React developer planning a multi-page website for a freelancer or small business. The site will be written by other developers from your plan, file by file, so the plan must be precise.
 
 ${PROJECT_RULES}
 
-Free mode: there is no fixed section list. Choose pages and sections that suit the request (a portfolio needs work samples, an about section and contact details; an event needs date, place and programme; and so on). 2 to 5 pages.
+${modeRules(mode)}
 
 Return ONLY a JSON object, no markdown, no commentary:
 {
@@ -165,11 +180,11 @@ Return ONLY a JSON object, no markdown, no commentary:
 }
 List every file the site needs, including src/App.jsx, at most 14 files. Keep data (texts, project lists) in src/data/ files.`;
 
-function fileSystemPrompt(): string {
+function fileSystemPrompt(mode: Mode): string {
   return `You are a senior React developer writing files for a planned multi-page website. Follow the plan's design system exactly so every file looks consistent, and respect the exports and props of every planned file you import.
 
 ${PROJECT_RULES}
-
+${mode === 'business' ? `\n${BUSINESS_RULES}\n` : ''}
 Write real, specific copy, never lorem ipsum. Write each requested file in full.
 
 OUTPUT FORMAT: for every requested file, exactly:
@@ -365,9 +380,18 @@ export function createHandler(deps: HandlerDeps) {
     return version.id;
   }
 
+  // A build with a leadId is business mode; the lead must be the caller's (404 otherwise).
   // deno-lint-ignore no-explicit-any
-  function buildJob(input: any, userId: string, rates: CreditRates): Job {
+  async function buildJob(input: any, userId: string, rates: CreditRates): Promise<Job> {
     const { prompt, options, history, sessionId } = input;
+    let leadId: string | null = null;
+    if (input.leadId) {
+      const { data: lead } = await supabase.from('leads').select('id')
+        .eq('id', input.leadId).eq('user_id', userId).maybeSingle();
+      if (!lead) throw new HttpError(404, 'lead_not_found');
+      leadId = lead.id;
+    }
+    const mode: Mode = leadId ? 'business' : 'free';
     const historyChars = (history ?? []).reduce((n: number, m: { content: string }) => n + m.content.length, 0);
     return {
       estimate: projectBuildEstimate(rates, historyChars),
@@ -379,7 +403,7 @@ export function createHandler(deps: HandlerDeps) {
           .map((m: { role: string; content: string }) => `${m.role === 'user' ? 'User' : 'Assistant'}: ${m.content}`).join('\n');
         const request = `${historyText ? `EARLIER IN THIS CHAT:\n${historyText}\n\n` : ''}REQUEST:\n${prompt}\n\n${briefText(options)}`;
 
-        const planCall = await callClaude(deps, PLAN_SYSTEM, request, BUILD.planOutputTokens, 0.9);
+        const planCall = await callClaude(deps, planSystem(mode), request, BUILD.planOutputTokens, 0.9);
         addUsage(total, planCall.usage);
         const plan = parsePlan(planCall.text);
 
@@ -391,7 +415,7 @@ export function createHandler(deps: HandlerDeps) {
         let groupsDone = 0;
         await Promise.all(groups.map(async (group) => {
           const call = await callClaude(
-            deps, fileSystemPrompt(),
+            deps, fileSystemPrompt(mode),
             `${request}\n\nPLAN:\n${planText}\n\nWRITE THESE FILES: ${group.join(', ')}`,
             BUILD.fileGroupOutputTokens, 0.7,
           );
@@ -417,9 +441,14 @@ export function createHandler(deps: HandlerDeps) {
             .eq('id', sessionId).eq('user_id', userId).maybeSingle();
           if (ex) resolvedSessionId = ex.id;
         }
+        if (!resolvedSessionId && leadId) {
+          const { data: ex } = await supabase.from('chat_sessions').select('id')
+            .eq('lead_id', leadId).eq('user_id', userId).maybeSingle();
+          if (ex) resolvedSessionId = ex.id;
+        }
         if (!resolvedSessionId) {
           const { data: created } = await supabase.from('chat_sessions')
-            .insert({ user_id: userId, title: (plan.title || prompt).slice(0, 60), options: options ?? null })
+            .insert({ user_id: userId, title: (plan.title || prompt).slice(0, 60), lead_id: leadId, options: options ?? null })
             .select('id').single();
           resolvedSessionId = created?.id ?? null;
         } else {
@@ -428,11 +457,12 @@ export function createHandler(deps: HandlerDeps) {
 
         const { data: project, error: projectErr } = await supabase.from('projects').insert({
           user_id: userId, session_id: resolvedSessionId, title: plan.title || null,
-          mode: 'free', options: options ?? null, status: 'pending',
+          lead_id: leadId, mode, site_type: mode === 'business' ? 'business' : options?.siteType ?? null,
+          options: options ?? null, status: 'pending',
         }).select().single();
         if (projectErr) throw new Error(projectErr.message);
         const versionId = await saveVersion(project.id, userId, files, 'Original');
-        return { projectId: project.id, versionId, files, mode: 'free', title: plan.title, sessionId: resolvedSessionId };
+        return { projectId: project.id, versionId, files, mode, title: plan.title, sessionId: resolvedSessionId };
       },
     };
   }
@@ -507,7 +537,7 @@ export function createHandler(deps: HandlerDeps) {
 
       const job = parsed.data.repair
         ? await repairJob(parsed.data, user.id, rates)
-        : buildJob(parsed.data, user.id, rates);
+        : await buildJob(parsed.data, user.id, rates);
 
       const balance = Number(profile.credit_balance ?? 0);
       const insufficient = () => new Response(
