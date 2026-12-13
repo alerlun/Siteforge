@@ -68,8 +68,8 @@ export const generateSiteSchema = z.object({
 });
 export type GenerateSiteInput = z.infer<typeof generateSiteSchema>;
 
-// generate-project (phase-1 spec, "API contract"). Ticket 03 builds free-mode projects;
-// leadId and target arrive with later tickets.
+// generate-project (phase-1 spec, "API contract"). A build with a leadId is business
+// mode (ticket 06); without one, free mode. target arrives with a later ticket.
 export const generateProjectSchema = z.object({
   // Required for a build; a repair has no prompt (see the refine below).
   prompt: z.string().trim().max(4000).optional().nullable(),
@@ -86,6 +86,7 @@ export const generateProjectSchema = z.object({
   }).optional().nullable(),
   options: generateOptionsSchema.optional().nullable(),
   sessionId: z.string().uuid().optional().nullable(),
+  leadId: z.string().uuid().optional().nullable(),
   history: z
     .array(z.object({ role: z.enum(['user', 'assistant', 'system']), content: z.string().max(4000) }))
     .max(40)

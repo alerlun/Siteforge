@@ -172,10 +172,10 @@ export default function Chat() {
   const monthlyAllowance = MONTHLY_ALLOWANCE[isPro ? 'pro' : 'free'];
   // With a site on screen the message is usually an edit; the server classifies it and
   // answers 402 if it turns out to be a (more expensive) new build the balance can't cover.
-  // Allow-listed users build free-mode projects with generate-project (ticket 03); a lead's
-  // chat (business mode) stays on generate-site until ticket 06. In ticket 03 every
-  // project-mode message is a new build; chat edits of projects come with ticket 08.
-  const projectMode = pipeline === 'project' && !leadId;
+  // Allow-listed users build projects with generate-project: free mode (ticket 03), or
+  // business mode when the chat belongs to a lead (ticket 06). Every project-mode message
+  // is a new build for now; chat edits of projects come with ticket 08.
+  const projectMode = pipeline === 'project';
   const genEstimate = projectMode
     ? estimateCredits('projectBuild', historyFor(messages).reduce((n, m) => n + m.content.length, 0))
     : html
@@ -486,8 +486,12 @@ export default function Chat() {
     const answer = known ?? await extractBrief(prompt);
     if (req !== extractReqRef.current) return; // chat changed or a newer message was sent
     // Site type, its fields and a described style are for the project engine only; the
-    // HTML engine's brief stays business-only, as before.
-    const usable = answer && !projectMode ? { ...answer, siteType: null, details: {}, style: null } : answer;
+    // HTML engine's brief stays business-only, as before. A lead's chat is always a
+    // business site, so it keeps only the described style.
+    const usable = !answer ? answer
+      : !projectMode ? { ...answer, siteType: null, details: {}, style: null }
+      : leadId ? { ...answer, siteType: null, details: {} }
+      : answer;
     const merged = mergeExtracted(optionsRef.current, usable, lastExtractRef.current);
     if (usable) lastExtractRef.current = usable;
     setOptions(merged);
@@ -649,6 +653,7 @@ export default function Chat() {
           options: opts,
           history,
           sessionId: activeSessionId,
+          leadId,
         }, { onEvent: (ev) => setProgress((prev) => projectProgressReducer(prev, ev)) });
         const built = await compileWithRepair(res);
         return { sessionId: res.sessionId, site: null, edited: false, html: built.html ?? '', project: built.project, failure: built.failure };
@@ -1001,7 +1006,7 @@ export default function Chat() {
                   onApplyAsEdit={brief.fresh && html ? applyBriefAsEdit : undefined}
                   editEstimate={applyEstimate}
                   disabled={busy}
-                  showSiteTypes={projectMode}
+                  showSiteTypes={projectMode && !leadId}
                 />
               )}
               {busy && (progress?.mode === 'project'
