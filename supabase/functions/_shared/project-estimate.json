@@ -1,5 +1,5 @@
 {
-  "_comment": "Credit reservation for a project build (generate-project). Read by the Edge Function and by src/lib/credits.js, so the client pre-flight and the server reservation are identical. A build is one plan call plus up to fileGroups parallel file-writing calls; output budgets are the calls' max_tokens. The reservation is settled to the real usage afterwards. A repair (ticket 04) is one call that gets every project file and rewrites only the failing ones.",
+  "_comment": "Credit reservation for a project build (generate-project). Read by the Edge Function and by src/lib/credits.js, so the client pre-flight and the server reservation are identical. A build is one plan call plus up to fileGroups parallel file-writing calls; output budgets are the calls' max_tokens. The reservation is settled to the real usage afterwards. A repair (ticket 04) is one call that gets every project file and rewrites only the failing ones. A chat edit (ticket 08) is a Haiku classifier call plus one edit call (editSmall on the small model, editLarge on the main model) that gets every project file and returns file operations; outputTokens is that call's max_tokens.",
   "build": {
     "baseInputTokens": 1500,
     "textCharsPerToken": 3,
@@ -12,5 +12,15 @@
     "baseInputTokens": 2000,
     "codeCharsPerToken": 3,
     "outputTokens": 8000
+  },
+  "editSmall": {
+    "baseInputTokens": 2500,
+    "codeCharsPerToken": 3,
+    "outputTokens": 4000
+  },
+  "editLarge": {
+    "baseInputTokens": 2500,
+    "codeCharsPerToken": 3,
+    "outputTokens": 12000
   }
 }

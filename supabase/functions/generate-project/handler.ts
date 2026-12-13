@@ -14,7 +14,7 @@ import optionLists from '../_shared/generator-options.json' with { type: 'json' 
 import estimateConfig from '../_shared/project-estimate.json' with { type: 'json' };
 import libraries from '../_shared/project-libraries.json' with { type: 'json' };
 import {
-  ASSET_IMAGE_TOKENS, REFERENCE_IMAGE_TOKENS, imageBlocks, loadAssets, placeAssets, referenceUrls,
+  ASSET_IMAGE_TOKENS, REFERENCE_IMAGE_TOKENS, editAssetsText, imageBlocks, loadAssets, placeAssets, referenceUrls,
   referencesPrompt, replaceImagePlaceholders, type PlacedAsset,
 } from '../_shared/site-assets.ts';
 
@@ -28,10 +28,13 @@ export interface HandlerDeps {
   // Returns a 429 response when the key is over its limit, otherwise null.
   rateLimit: (key: string) => Promise<Response | null>;
   model?: string;
+  // Classifier and small edits (EDIT_SMALL).
+  smallModel?: string;
 }
 
 const MAX_BODY_BYTES = 64 * 1024;
 const DEFAULT_MODEL = 'claude-sonnet-4-6';
+const DEFAULT_SMALL_MODEL = 'claude-haiku-4-5-20251001';
 const ANTHROPIC_VERSION = '2023-06-01';
 const BUILD = estimateConfig.build;
 const ALLOWED_LIBRARIES = Object.keys(libraries);
@@ -220,6 +223,7 @@ async function callClaude(
   user: string | Array<Record<string, unknown>>,
   maxTokens: number,
   temperature: number,
+  model = deps.model ?? DEFAULT_MODEL,
 ): Promise<{ text: string; usage: TokenUsage }> {
   const res = await deps.anthropicFetch('https://api.anthropic.com/v1/messages', {
     method: 'POST',
@@ -229,7 +233,7 @@ async function callClaude(
       'anthropic-version': ANTHROPIC_VERSION,
     },
     body: JSON.stringify({
-      model: deps.model ?? DEFAULT_MODEL,
+      model,
       max_tokens: maxTokens,
       temperature,
       system,
@@ -372,6 +376,136 @@ OUTPUT FORMAT: for every file you are asked to fix, exactly:
 Nothing before, between or after the files: no markdown fences, no commentary.`;
 }
 
+// ─── Chat edits ─────────────────────────────────────────────────────────────
+
+type EditSize = 'small' | 'large';
+const EDIT = { small: estimateConfig.editSmall, large: estimateConfig.editLarge };
+
+// Keep in sync with estimateCredits('projectEditSmall' | 'projectEditLarge') in
+// src/lib/credits.js; both read _shared/project-estimate.json. codeChars = all source
+// characters of the project; the base covers the classifier, rules and instruction.
+export function projectEditEstimate(rates: CreditRates, size: EditSize, codeChars: number): number {
+  const e = EDIT[size];
+  return computeCredits({
+    input_tokens: e.baseInputTokens + Math.ceil(codeChars / e.codeCharsPerToken),
+    output_tokens: e.outputTokens,
+  }, rates);
+}
+
+type EditLabel = 'EDIT_SMALL' | 'EDIT_LARGE' | 'NEW';
+
+const CLASSIFY_SYSTEM = `You classify one message from a user who already has a website built and visible on screen. Reply with EXACTLY one word and nothing else:
+EDIT_SMALL if it asks for a small change to the current site: wording, a colour, spacing, sizes, an image swap, a tweak to one element or section;
+EDIT_LARGE if it asks for a bigger change to the current site: a new page or section, a layout rework, new behaviour or interactivity, changes across many parts;
+NEW if it asks for a completely different website (another business, person or purpose).`;
+
+function parseLabel(text: string): EditLabel {
+  const t = text.toUpperCase();
+  if (t.includes('NEW')) return 'NEW';
+  if (t.includes('SMALL')) return 'EDIT_SMALL';
+  return 'EDIT_LARGE';
+}
+
+function editSystemPrompt(mode: Mode, assetsText: string): string {
+  return `You are a senior React developer changing an existing multi-page website. You receive every file of the project and a change request from its owner. Apply the requested change precisely.
+
+${PROJECT_RULES}
+
+${modeRules(mode)}
+
+RULES FOR CHANGES:
+- Apply ONLY what the change request asks. Do not redesign, do not touch unrelated parts, do not "improve" things that were not mentioned.
+- Keep the existing design system, palette, fonts, layout, copy and language unless the request asks to change them.
+- Respect the exports and props of the files you do not change. A new page needs a <Route> in src/App.jsx and a link in the navigation.
+- If the request is vague, make the smallest reasonable change that satisfies it.
+
+${assetsText}OUTPUT FORMAT: return only file operations, any number, in this form:
+
+To change part of a file, one or more SEARCH/REPLACE blocks inside an EDIT:
+<<<EDIT src/path/File.jsx>>>
+<<<<<<< SEARCH
+(an exact, contiguous excerpt of that file, copied character for character)
+=======
+(the text that replaces it)
+>>>>>>> REPLACE
+<<<END>>>
+
+To create a file or rewrite one completely:
+<<<FILE src/path/File.jsx>>>
+(complete file content)
+<<<END>>>
+
+To delete a file:
+<<<DELETE src/path/File.jsx>>>
+
+- Each SEARCH excerpt must appear EXACTLY ONCE in its file. Include enough surrounding lines to make it unique, but keep it short. Blocks in one EDIT must not overlap.
+- Prefer EDIT for small changes; use FILE for new files or when most of a file changes.
+- Nothing before, between or after the operations: no explanation, no markdown fences.`;
+}
+
+function editFailed(detail: string): HttpError {
+  return new HttpError(502, 'edit_failed', detail);
+}
+
+const OPERATION_RE = /<<<(EDIT|FILE)\s+([^>\s]+)\s*>>>\r?\n([\s\S]*?)\r?\n?<<<END>>>|<<<DELETE\s+([^>\s]+)\s*>>>/g;
+const EDIT_BLOCK_RE = /<<<<<<< SEARCH\r?\n([\s\S]*?)\r?\n=======\r?\n([\s\S]*?)\r?\n?>>>>>>> REPLACE/g;
+
+function countOccurrences(haystack: string, needle: string): number {
+  if (!needle) return 0;
+  let count = 0;
+  for (let i = haystack.indexOf(needle); i !== -1; i = haystack.indexOf(needle, i + needle.length)) count++;
+  return count;
+}
+
+// Applies SEARCH/REPLACE blocks to one file. Every block must match exactly once;
+// otherwise the whole edit is rejected rather than saving a half-applied change.
+function applyBlocks(path: string, src: string, body: string): string {
+  const blocks = [...body.matchAll(EDIT_BLOCK_RE)].map((m) => ({ search: m[1], replace: m[2] }));
+  if (!blocks.length) throw editFailed(`The edit of ${path} has no SEARCH/REPLACE blocks.`);
+  let out = src;
+  for (const [i, b] of blocks.entries()) {
+    let search = b.search;
+    let n = countOccurrences(out, search);
+    if (n === 0 && search.trim() && search.trim() !== search) {
+      // Tolerate leading/trailing whitespace differences around the excerpt.
+      search = search.trim();
+      n = countOccurrences(out, search);
+    }
+    if (n !== 1) {
+      throw editFailed(`Edit block ${i + 1} for ${path} ${n === 0 ? 'did not match the file' : `matched ${n} places`}.`);
+    }
+    out = out.replace(search, () => b.replace);
+  }
+  return out;
+}
+
+// Applies the model's file operations to the current files. Returns the new file map and
+// the paths written (for the image placeholder swap). Files not named stay byte-identical.
+function applyOperations(current: Record<string, string>, text: string): { files: Record<string, string>; written: string[] } {
+  const files = { ...current };
+  const written = new Set<string>();
+  const ops = [...text.matchAll(OPERATION_RE)];
+  if (!ops.length) throw editFailed('The model returned no file operations.');
+  for (const m of ops) {
+    if (m[4]) {
+      const path = m[4].trim();
+      if (!(path in files)) throw editFailed(`Cannot delete ${path}: no such file.`);
+      delete files[path];
+      written.delete(path);
+    } else if (m[1] === 'FILE') {
+      const path = m[2].trim();
+      files[path] = m[3];
+      written.add(path);
+    } else {
+      const path = m[2].trim();
+      if (!(path in files)) throw editFailed(`Cannot edit ${path}: no such file.`);
+      files[path] = applyBlocks(path, files[path], m[3]);
+      written.add(path);
+    }
+  }
+  return { files, written: [...written] };
+}
+
 // ─── Handler ────────────────────────────────────────────────────────────────
 
 type Send = (obj: unknown) => Promise<void>;
@@ -382,6 +516,8 @@ type Send = (obj: unknown) => Promise<void>;
 interface Job {
   estimate: number;
   action: 'generation' | 'edit';
+  // Tokens spent before the reservation (the edit classifier); added to the settled total.
+  preUsage?: TokenUsage;
   run: (send: Send, total: TokenUsage) => Promise<Record<string, unknown>>;
 }
 
@@ -544,6 +680,60 @@ export function createHandler(deps: HandlerDeps) {
     };
   }
 
+  // A chat message with a project on screen: the classifier decides between a small edit
+  // (small model), a large edit (main model) and a new project in the same chat (NEW).
+  // deno-lint-ignore no-explicit-any
+  async function editJob(input: any, userId: string, rates: CreditRates): Promise<Job> {
+    const { data: project } = await supabase.from('projects').select('*')
+      .eq('id', input.projectId).eq('user_id', userId).maybeSingle();
+    if (!project?.current_version_id) throw new HttpError(404, 'project_not_found');
+    const { data: version } = await supabase.from('project_versions').select('files')
+      .eq('id', project.current_version_id).eq('user_id', userId).maybeSingle();
+    if (!version) throw new HttpError(404, 'project_not_found');
+    const current: Record<string, string> = version.files;
+
+    const classifier = await callClaude(deps, CLASSIFY_SYSTEM, input.prompt, 8, 0, deps.smallModel ?? DEFAULT_SMALL_MODEL)
+      .catch(() => null);
+    const parsedLabel: EditLabel = classifier ? parseLabel(classifier.text) : 'EDIT_LARGE';
+    // action 'edit': the client already knows it is an edit (Apply changes, a chip), so the
+    // classifier only picks the size.
+    const label: EditLabel = parsedLabel === 'NEW' && input.action === 'edit' ? 'EDIT_LARGE' : parsedLabel;
+    const preUsage = classifier?.usage;
+    // A new site in the same chat; a lead's chat stays in business mode.
+    if (label === 'NEW') return { ...(await buildJob({ ...input, leadId: input.leadId ?? project.lead_id }, userId, rates)), preUsage };
+
+    const size: EditSize = label === 'EDIT_SMALL' ? 'small' : 'large';
+    const codeChars = Object.values(current).reduce((n, src) => n + src.length, 0);
+    const { assets: assetRows } = await loadAssets(supabase, userId, input.assetIds);
+    const placed = placeAssets(supabase, assetRows);
+
+    return {
+      estimate: projectEditEstimate(rates, size, codeChars),
+      action: 'edit',
+      preUsage,
+      run: async (send, total) => {
+        await send({ type: 'progress', mode: 'project', step: 'edit', pct: 10, size });
+        const listing = Object.entries(current).map(([path, src]) => `<<<FILE ${path}>>>\n${src}\n<<<END>>>`).join('\n\n');
+        const call = await callClaude(
+          deps, editSystemPrompt(project.mode === 'business' ? 'business' : 'free', editAssetsText(placed)),
+          `PROJECT FILES:\n${listing}\n\nCHANGE REQUEST:\n${input.prompt}`,
+          EDIT[size].outputTokens, 0.2,
+          size === 'small' ? deps.smallModel ?? DEFAULT_SMALL_MODEL : deps.model ?? DEFAULT_MODEL,
+        );
+        addUsage(total, call.usage);
+        const { files, written } = applyOperations(current, call.text);
+        for (const path of written) files[path] = replaceImagePlaceholders(files[path], placed);
+        await send({ type: 'progress', step: 'assemble', pct: 95 });
+        validateFiles(files);
+        const versionId = await saveVersion(project.id, userId, files, String(input.prompt).trim().slice(0, 120));
+        return {
+          projectId: project.id, versionId, files, mode: project.mode, title: project.title,
+          sessionId: project.session_id, edited: true, size,
+        };
+      },
+    };
+  }
+
   return async function handle(req: Request): Promise<Response> {
     if (req.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders });
     try {
@@ -567,6 +757,8 @@ export function createHandler(deps: HandlerDeps) {
 
       const job = parsed.data.repair
         ? await repairJob(parsed.data, user.id, rates)
+        : parsed.data.projectId && parsed.data.action !== 'build'
+        ? await editJob(parsed.data, user.id, rates)
         : await buildJob(parsed.data, user.id, rates);
 
       const balance = Number(profile.credit_balance ?? 0);
@@ -593,6 +785,7 @@ export function createHandler(deps: HandlerDeps) {
 
       (async () => {
         const total: TokenUsage = { input_tokens: 0, output_tokens: 0 };
+        if (job.preUsage) addUsage(total, job.preUsage);
         let settled = false;
         try {
           const result = await job.run(sse, total);
@@ -614,6 +807,21 @@ export function createHandler(deps: HandlerDeps) {
           await sse({ type: 'result', ...result, creditsUsed });
         } catch (err) {
           console.error('[generate-project] failed:', err instanceof Error ? err.message : String(err));
+          // An edit the model wrote but that could not be applied has used real tokens:
+          // charge what it cost, at most the reservation (as generate-site, AUDIT-APP.md L1).
+          if (!settled && err instanceof HttpError && err.code === 'edit_failed' && total.output_tokens > 0) {
+            const { error: chargeErr } = await supabase.rpc('settle_credits', {
+              p_ledger_id: reservationId,
+              p_credits: Math.min(computeCredits(total, rates), job.estimate),
+              p_input_tokens: total.input_tokens,
+              p_output_tokens: total.output_tokens,
+              p_cache_write_tokens: total.cache_creation_input_tokens ?? 0,
+              p_cache_read_tokens: total.cache_read_input_tokens ?? 0,
+              p_site_id: null,
+            });
+            if (chargeErr) console.error('[generate-project] settle_credits (edit_failed) failed:', reservationId, chargeErr.message);
+            else settled = true;
+          }
           if (!settled) {
             const { error: refundErr } = await supabase.rpc('refund_credits', { p_ledger_id: reservationId });
             if (refundErr) console.error('[generate-project] refund_credits failed:', reservationId, refundErr.message);

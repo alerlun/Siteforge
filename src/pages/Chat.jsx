@@ -58,10 +58,17 @@ function describeBuildError(e) {
 // Folds a generate-project progress event into the project checklist state. Stages only
 // move forward; `written` collects the files reported as done.
 const PROJECT_STAGES = ['plan', 'files', 'assemble', 'check', 'repair'];
+// All source characters of a project (the size of a chat edit's input).
+function projectChars(project) {
+  return Object.values(project?.files ?? {}).reduce((n, src) => n + src.length, 0);
+}
+
 function projectProgressReducer(prev, ev) {
   const base = prev?.mode === 'project' ? prev : { mode: 'project', stage: 'plan', files: [], written: [], pct: 0 };
   const pct = Math.max(base.pct, ev.pct ?? 0);
   if (ev.step === 'files') return { ...base, stage: 'files', files: ev.files ?? base.files, pct };
+  // A chat edit (ticket 08): one call instead of a plan and files.
+  if (ev.step === 'edit') return { ...base, kind: 'edit', stage: 'files', pct };
   if (ev.step === 'file') return { ...base, written: [...base.written, ...(ev.written ?? [])], pct };
   if (ev.step === 'repair') return { ...base, stage: 'repair', repairFiles: ev.files ?? [], pct: Math.max(base.pct, 90) };
   if (PROJECT_STAGES.indexOf(ev.step) > PROJECT_STAGES.indexOf(base.stage)) return { ...base, stage: ev.step, pct };
@@ -145,6 +152,9 @@ export default function Chat() {
   const [builtOptions, setBuiltOptions] = useState(null);
   const [leadId, setLeadId] = useState(initialLeadId);
   const [html, setHtml] = useState('');
+  // The project on screen ({ id, files }), null for a legacy site or none. A chat message
+  // with a project on screen is sent as an edit of it (ticket 08).
+  const [shownProject, setShownProject] = useState(null);
   const [previewUrl, setPreviewUrl] = useState('');
   const [latestSite, setLatestSite] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -176,7 +186,9 @@ export default function Chat() {
   // business mode when the chat belongs to a lead (ticket 06). Every project-mode message
   // is a new build for now; chat edits of projects come with ticket 08.
   const projectMode = pipeline === 'project';
-  const genEstimate = projectMode
+  const genEstimate = projectMode && shownProject && html
+    ? estimateCredits('projectEditSmall', projectChars(shownProject))
+    : projectMode
     ? estimateCredits('projectBuild', historyFor(messages).reduce((n, m) => n + m.content.length, 0), imageCounts)
     : html
     ? estimateCredits('edit', html.length)
@@ -273,6 +285,7 @@ export default function Chat() {
     setLeadId(sessionLeadId);
     setMessages([]);
     setHtml('');
+    setShownProject(null);
     setLatestSite(null);
     setError('');
     setProjectFailure(null);
@@ -307,6 +320,7 @@ export default function Chat() {
       if (version?.files) {
         const out = await bundleProject(version.files).catch((e) => ({ errors: [{ message: e.message }] }));
         if (selectingRef.current === id) {
+          setShownProject({ id: lastBuilt.project_id, files: version.files });
           if (out.html) setHtml(out.html);
           else setProjectFailure({ projectId: lastBuilt.project_id, sessionId: id, title: null, errors: out.errors });
         }
@@ -401,6 +415,7 @@ export default function Chat() {
     setLeadId(null);
     setMessages([]);
     setHtml('');
+    setShownProject(null);
     setLatestSite(null);
     setError('');
     setLimitHit(false);
@@ -422,6 +437,7 @@ export default function Chat() {
       resetImages();
       setMessages([]);
       setHtml('');
+      setShownProject(null);
       setLatestSite(null);
     }
     loadSessions();
@@ -584,6 +600,7 @@ export default function Chat() {
         if (saveErr) console.error('[chat] message not saved', saveErr);
       }
       setMessages((prev) => [...prev, { role: 'assistant', content }]);
+      setShownProject({ id: fixed.projectId, files: fixed.files });
       if (out.html) {
         setHtml(out.html);
         setProjectFailure(null);
@@ -611,7 +628,14 @@ export default function Chat() {
     setError('');
     setProjectFailure(null);
     setLimitHit(false);
-    if (projectMode) estimate = estimateCredits('projectBuild', historyFor(messages).reduce((n, m) => n + m.content.length, 0), imageCounts);
+    // Project engine: with a project on screen anything but a build is an edit of it (the
+    // server's classifier picks small, large or new; the small estimate is the pre-flight).
+    const editProject = projectMode && action !== 'build' && shownProject ? shownProject : null;
+    if (projectMode) {
+      estimate = editProject
+        ? estimateCredits('projectEditSmall', projectChars(editProject))
+        : estimateCredits('projectBuild', historyFor(messages).reduce((n, m) => n + m.content.length, 0), imageCounts);
+    }
     if (creditBalance < estimate) {
       setLimitHit(true);
       return false;
@@ -658,9 +682,11 @@ export default function Chat() {
           leadId,
           // The chat's uploaded images; the server keeps only the caller's own.
           assetIds: assets.map((a) => a.id),
+          projectId: editProject?.id ?? null,
+          action: editProject ? (action ?? null) : 'build',
         }, { onEvent: (ev) => setProgress((prev) => projectProgressReducer(prev, ev)) });
         const built = await compileWithRepair(res);
-        return { sessionId: res.sessionId, site: null, edited: false, html: built.html ?? '', project: built.project, failure: built.failure };
+        return { sessionId: res.sessionId, site: null, edited: Boolean(res.edited), html: built.html ?? '', project: built.project, failure: built.failure };
       })() : await callFunction('generate-site', {
         prompt: userContent,
         options: opts,
@@ -696,7 +722,9 @@ export default function Chat() {
       const site = data.site;
       const reviewedNote = data.reviewed ? ' (reviewed)' : '';
       const assistantContent = data.project
-        ? data.failure
+        ? data.edited
+          ? data.failure ? 'Updated the site, but it does not compile yet.' : 'Updated the site.'
+          : data.failure
           ? `Built "${data.project.title || 'your site'}", but it does not compile yet.`
           : `Built "${data.project.title || 'your site'}".`
         : data.edited
@@ -755,6 +783,7 @@ export default function Chat() {
       }
 
       setHtml(data.html);
+      setShownProject(data.project ? { id: data.project.projectId, files: data.project.files } : null);
       setProjectFailure(data.failure ?? null);
       setLatestSite(site);
       // A build uses every option; an edit (chip or typed) was sent with these options.
@@ -796,7 +825,9 @@ export default function Chat() {
   const rebuildEstimate = projectMode
     ? estimateCredits('projectBuild', historyFor(messages).reduce((n, m) => n + m.content.length, 0), imageCounts)
     : estimateCredits('generation', historyFor(messages).reduce((n, m) => n + m.content.length, 0), imageCounts);
-  const applyEstimate = estimateCredits('edit', html.length);
+  const applyEstimate = projectMode && shownProject
+    ? estimateCredits('projectEditSmall', projectChars(shownProject))
+    : estimateCredits('edit', html.length);
 
   // Divider drag: the chat column follows the pointer up to the preview's minimum width;
   // dragging on past that folds the preview into the strip at the side.
@@ -1365,16 +1396,20 @@ function usePerceivedProgress(rushTo, done) {
 // every planned file as it is written, assembling, the in-browser compile and (if
 // needed) the automatic repair. The bar follows the server's percentage.
 function ProjectProgress({ progress }) {
-  const { stage, files = [], written = [], repairFiles = [], pct = 0, done } = progress;
+  const { kind, stage, files = [], written = [], repairFiles = [], pct = 0, done } = progress;
   const at = PROJECT_STAGES.indexOf(stage);
   const writtenSet = new Set(written);
   const rows = [
-    { key: 'plan', label: 'Planning the pages and design', state: at > 0 ? 'done' : 'current' },
-    ...files.map((f) => ({
-      key: f,
-      label: `Writing ${f.replace(/^src\//, '')}`,
-      state: writtenSet.has(f) ? 'done' : at >= 1 ? 'current' : 'todo',
-    })),
+    ...(kind === 'edit'
+      ? [{ key: 'edit', label: 'Changing the site', state: at > 1 ? 'done' : 'current' }]
+      : [
+        { key: 'plan', label: 'Planning the pages and design', state: at > 0 ? 'done' : 'current' },
+        ...files.map((f) => ({
+          key: f,
+          label: `Writing ${f.replace(/^src\//, '')}`,
+          state: writtenSet.has(f) ? 'done' : at >= 1 ? 'current' : 'todo',
+        })),
+      ]),
     { key: 'assemble', label: 'Putting the site together', state: at > 2 ? 'done' : at === 2 ? 'current' : 'todo' },
     { key: 'check', label: 'Checking that it runs', state: at > 3 ? 'done' : at === 3 ? 'current' : 'todo' },
   ];
