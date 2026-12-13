@@ -148,4 +148,26 @@ describe('bundle', () => {
     expect(result.errors[0].file).toBe('src/App.jsx');
     expect(result.errors[0].message).toContain('./pages/Missing.jsx');
   });
+
+  // Tailwind v4 puts its utilities in cascade layers, and unlayered CSS beats every layer.
+  // A project's own reset (* { margin: 0; padding: 0 }) must not cancel mx-auto, px-4 and
+  // the like, so project CSS goes in the base layer; @import must stay first to load.
+  it("keeps the project's CSS below Tailwind's utilities and its font imports first", async () => {
+    const css = `@import url('https://fonts.googleapis.com/css2?family=Syne:wght@800&family=Inter:wght@400;500&display=swap');
+* { margin: 0; padding: 0; }
+body { color: #ede9f6; }`;
+    const { html } = await bundler.bundle({
+      ...project,
+      'src/index.css': css,
+      'src/App.jsx': `import './index.css';
+${project['src/App.jsx']}`,
+    });
+    const style = html.match(/<style>([\s\S]*?)<\/style>/)[1].trim();
+    expect(style.startsWith("@import url('https://fonts.googleapis.com/css2?family=Syne:wght@800&family=Inter:wght@400;500&display=swap');")).toBe(true);
+    const layer = style.slice(style.indexOf('@layer base {'));
+    expect(style.indexOf('@layer base {')).toBeGreaterThan(0);
+    expect(layer).toContain('* { margin: 0; padding: 0; }');
+    expect(layer).toContain('body { color: #ede9f6; }');
+    expect(layer).not.toContain('@import');
+  });
 });
