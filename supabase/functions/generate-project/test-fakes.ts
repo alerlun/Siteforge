@@ -77,6 +77,11 @@ export function fakeDb(opts: { userId?: string; balance?: number } = {}): FakeDb
         : { data: { user: null }, error: { message: 'invalid token' } }),
     },
     from: (table: string) => query(table),
+    storage: {
+      from: (bucket: string) => ({
+        getPublicUrl: (path: string) => ({ data: { publicUrl: `https://storage.test/${bucket}/${path}` } }),
+      }),
+    },
     rpc: (name: string, args: Row) => {
       rpcCalls.push({ name, args });
       const profile = tables.profiles.find((p) => p.id === userId)!;

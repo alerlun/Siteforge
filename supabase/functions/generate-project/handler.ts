@@ -13,6 +13,10 @@ import { LANGUAGES, SITE_TYPES } from '../_shared/generator-options.ts';
 import optionLists from '../_shared/generator-options.json' with { type: 'json' };
 import estimateConfig from '../_shared/project-estimate.json' with { type: 'json' };
 import libraries from '../_shared/project-libraries.json' with { type: 'json' };
+import {
+  ASSET_IMAGE_TOKENS, REFERENCE_IMAGE_TOKENS, imageBlocks, loadAssets, placeAssets, referenceUrls,
+  referencesPrompt, replaceImagePlaceholders, type PlacedAsset,
+} from '../_shared/site-assets.ts';
 
 // deno-lint-ignore no-explicit-any
 type SupabaseLike = any;
@@ -65,9 +69,11 @@ function computeCredits(u: TokenUsage, r: CreditRates): number {
 
 // Keep in sync with estimateCredits('projectBuild') in src/lib/credits.js; both read
 // _shared/project-estimate.json.
-export function projectBuildEstimate(rates: CreditRates, historyChars: number): number {
+// imageTokens: the uploaded images, which only the plan call sees (ASSET_IMAGE_TOKENS per
+// own image, REFERENCE_IMAGE_TOKENS per inspiration image, as in generate-site).
+export function projectBuildEstimate(rates: CreditRates, historyChars: number, imageTokens = 0): number {
   return computeCredits({
-    input_tokens: BUILD.baseInputTokens + Math.ceil(historyChars / BUILD.textCharsPerToken)
+    input_tokens: BUILD.baseInputTokens + Math.ceil(historyChars / BUILD.textCharsPerToken) + imageTokens
       + BUILD.fileGroups * BUILD.fileGroupInputTokens,
     output_tokens: BUILD.planOutputTokens + BUILD.fileGroups * BUILD.fileGroupOutputTokens,
   }, rates);
@@ -88,7 +94,7 @@ const PROJECT_RULES = `TECHNICAL RULES (the project is built in the browser; bre
 - Pages go in src/pages/, shared components in src/components/, content data in src/data/.
 - Imports: relative paths to the project's own files (with the file extension), or ONLY these libraries: ${ALLOWED_LIBRARIES.filter((l) => !l.includes('/')).join(', ')}. No icon libraries, no other packages.
 - Styling: Tailwind CSS utility classes only (Tailwind v4, applied at runtime). Use arbitrary values like bg-[#1c1917] or font-[Fraunces] for the design system. An optional src/index.css may hold @import url(...) for Google Fonts and a few base styles; import it from App.jsx.
-- No external images and no image URLs: use gradients, shapes, typography and coloured blocks instead.
+- No external images and no image URLs (the user's own image placeholders, when listed, are the only exception): otherwise use gradients, shapes, typography and coloured blocks.
 - No emojis anywhere.
 - Navigation between pages with <Link> or <NavLink>; every page reachable from the navigation.
 - Fully responsive (320px to 1440px), mobile-first.`;
@@ -163,6 +169,18 @@ const BUSINESS_RULES = `BUSINESS MODE: a marketing site for the local business i
 
 const FREE_RULES = `Free mode: there is no fixed section list. Choose pages and sections that suit the request (a portfolio needs work samples, an about section and contact details; an event needs date, place and programme; and so on). 2 to 5 pages.`;
 
+// The user's uploaded images for a project build. The plan call sees them (512 px); the
+// file calls get this list only, and the plan says where each image goes.
+function projectImagesText(placed: PlacedAsset[]): string {
+  if (!placed.length) return '';
+  const list = placed.map((p) => `- {{IMG:${p.key}}}: ${p.role}${p.width && p.height ? ` (${p.width}x${p.height})` : ''}`).join('\n');
+  return `\n\nTHE USER'S OWN IMAGES:
+${list}
+- Use these exact placeholders as image sources: <img src="{{IMG:key}}" alt="..." /> or style={{ backgroundImage: "url('{{IMG:key}}')" }}. They are replaced with real image URLs afterwards.
+- Never invent other image URLs or placeholders. Place each image where its role says: the logo in the navigation and footer, the hero image in the hero, gallery, team and interior images in fitting sections, with a short, specific alt text.
+- Use every image at least once.`;
+}
+
 const modeRules = (mode: Mode) => (mode === 'business' ? BUSINESS_RULES : FREE_RULES);
 
 const planSystem = (mode: Mode) => `You are a senior product designer and React developer planning a multi-page website for a freelancer or small business. The site will be written by other developers from your plan, file by file, so the plan must be precise.
@@ -199,7 +217,7 @@ Nothing before, between or after the files: no markdown fences, no commentary.`;
 async function callClaude(
   deps: HandlerDeps,
   system: string,
-  user: string,
+  user: string | Array<Record<string, unknown>>,
   maxTokens: number,
   temperature: number,
 ): Promise<{ text: string; usage: TokenUsage }> {
@@ -384,6 +402,12 @@ export function createHandler(deps: HandlerDeps) {
   // deno-lint-ignore no-explicit-any
   async function buildJob(input: any, userId: string, rates: CreditRates): Promise<Job> {
     const { prompt, options, history, sessionId } = input;
+    // Uploaded images: only the caller's own rows, whatever ids were sent.
+    const { assets: assetRows, references: referenceRows } = await loadAssets(supabase, userId, input.assetIds);
+    const placed = placeAssets(supabase, assetRows);
+    const refUrls = referenceUrls(supabase, referenceRows);
+    const imageTokens = assetRows.length * ASSET_IMAGE_TOKENS + referenceRows.length * REFERENCE_IMAGE_TOKENS;
+    const imagesText = projectImagesText(placed);
     let leadId: string | null = null;
     if (input.leadId) {
       const { data: lead } = await supabase.from('leads').select('id')
@@ -394,7 +418,7 @@ export function createHandler(deps: HandlerDeps) {
     const mode: Mode = leadId ? 'business' : 'free';
     const historyChars = (history ?? []).reduce((n: number, m: { content: string }) => n + m.content.length, 0);
     return {
-      estimate: projectBuildEstimate(rates, historyChars),
+      estimate: projectBuildEstimate(rates, historyChars, imageTokens),
       action: 'generation',
       run: async (send, total) => {
         await send({ type: 'progress', mode: 'project', step: 'plan', pct: 2 });
@@ -403,7 +427,13 @@ export function createHandler(deps: HandlerDeps) {
           .map((m: { role: string; content: string }) => `${m.role === 'user' ? 'User' : 'Assistant'}: ${m.content}`).join('\n');
         const request = `${historyText ? `EARLIER IN THIS CHAT:\n${historyText}\n\n` : ''}REQUEST:\n${prompt}\n\n${briefText(options)}`;
 
-        const planCall = await callClaude(deps, planSystem(mode), request, BUILD.planOutputTokens, 0.9);
+        const planSys = planSystem(mode) + imagesText
+          + (placed.length ? "\n- In each file's purpose, name the image placeholders it uses." : '')
+          + (refUrls.length ? `\n\n${referencesPrompt(refUrls.length)}` : '');
+        const planUser = placed.length || refUrls.length
+          ? [...imageBlocks(placed, refUrls), { type: 'text', text: request }]
+          : request;
+        const planCall = await callClaude(deps, planSys, planUser, BUILD.planOutputTokens, 0.9);
         addUsage(total, planCall.usage);
         const plan = parsePlan(planCall.text);
 
@@ -415,7 +445,7 @@ export function createHandler(deps: HandlerDeps) {
         let groupsDone = 0;
         await Promise.all(groups.map(async (group) => {
           const call = await callClaude(
-            deps, fileSystemPrompt(mode),
+            deps, fileSystemPrompt(mode) + imagesText,
             `${request}\n\nPLAN:\n${planText}\n\nWRITE THESE FILES: ${group.join(', ')}`,
             BUILD.fileGroupOutputTokens, 0.7,
           );
@@ -424,7 +454,7 @@ export function createHandler(deps: HandlerDeps) {
           for (const path of group) {
             const src = files.get(path);
             if (src === undefined) throw generationFailed(`The model did not write ${path}.`);
-            written[path] = src;
+            written[path] = replaceImagePlaceholders(src, placed);
           }
           groupsDone++;
           await send({ type: 'progress', step: 'file', pct: 15 + Math.round((groupsDone / groups.length) * 75), written: group });

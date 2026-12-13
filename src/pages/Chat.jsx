@@ -177,7 +177,7 @@ export default function Chat() {
   // is a new build for now; chat edits of projects come with ticket 08.
   const projectMode = pipeline === 'project';
   const genEstimate = projectMode
-    ? estimateCredits('projectBuild', historyFor(messages).reduce((n, m) => n + m.content.length, 0))
+    ? estimateCredits('projectBuild', historyFor(messages).reduce((n, m) => n + m.content.length, 0), imageCounts)
     : html
     ? estimateCredits('edit', html.length)
     : estimateCredits('generation', historyFor(messages).reduce((n, m) => n + m.content.length, 0), imageCounts);
@@ -611,7 +611,7 @@ export default function Chat() {
     setError('');
     setProjectFailure(null);
     setLimitHit(false);
-    if (projectMode) estimate = estimateCredits('projectBuild', historyFor(messages).reduce((n, m) => n + m.content.length, 0));
+    if (projectMode) estimate = estimateCredits('projectBuild', historyFor(messages).reduce((n, m) => n + m.content.length, 0), imageCounts);
     if (creditBalance < estimate) {
       setLimitHit(true);
       return false;
@@ -656,6 +656,8 @@ export default function Chat() {
           history,
           sessionId: activeSessionId,
           leadId,
+          // The chat's uploaded images; the server keeps only the caller's own.
+          assetIds: assets.map((a) => a.id),
         }, { onEvent: (ev) => setProgress((prev) => projectProgressReducer(prev, ev)) });
         const built = await compileWithRepair(res);
         return { sessionId: res.sessionId, site: null, edited: false, html: built.html ?? '', project: built.project, failure: built.failure };
@@ -792,7 +794,7 @@ export default function Chat() {
   const hasSite = Boolean(html);
   const chipChanges = chipCard ? optionChanges(builtOptions ?? defaultOptions(null), options) : null;
   const rebuildEstimate = projectMode
-    ? estimateCredits('projectBuild', historyFor(messages).reduce((n, m) => n + m.content.length, 0))
+    ? estimateCredits('projectBuild', historyFor(messages).reduce((n, m) => n + m.content.length, 0), imageCounts)
     : estimateCredits('generation', historyFor(messages).reduce((n, m) => n + m.content.length, 0), imageCounts);
   const applyEstimate = estimateCredits('edit', html.length);
 

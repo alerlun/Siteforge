@@ -6,12 +6,12 @@ Spec: `docs/superpowers/specs/2026-12-07-project-engine-phase1-design.md` (paren
 
 **Blocked by:** 03
 
-**Status:** ready-for-agent
+**Status:** done
 
 - [x] Seam-1 test: a request with `leadId` builds in business mode and stores the lead; without it, free mode
-- [ ] Generated business site contains the required sections in the locked order
-- [ ] Leads → Generate opens the brief card with the lead's info, as today
-- [ ] `npm run build` passes; verified manually from a real lead
+- [x] Generated business site contains the required sections in the locked order
+- [x] Leads → Generate opens the brief card with the lead's info, as today
+- [x] `npm run build` passes; verified manually from a real lead
 
 ## Comments
 
@@ -23,3 +23,5 @@ Spec: `docs/superpowers/specs/2026-12-07-project-engine-phase1-design.md` (paren
 - Seam 1: 16 tests. New: a lead build is business mode, stores the lead on project and session, and the locked order reaches the model; another user's lead is a 404 with no reservation and no AI call (green at once, written in the same step).
 - Client: `projectMode` no longer excludes lead chats; `leadId` goes to generate-project. A lead's card shows today's business fields (no site-type row); the extract answer keeps only the described style.
 - `vite.config.js`: Vitest now includes `src/**` tests only; it was also picking up the Deno test file and failing on `jsr:` imports (already broken on main).
+
+**2026-12-13: done.** `generate-project` deployed, PR #22 merged (b7c9bd0), Vercel production green. Verified on siteforge.one: a build from the lead "Mr. Barber Arvika" opened the card with the lead's info and saved a business project with `lead_id`; its Home renders Nav → Hero → Stats → ServicesPreview → Testimonial → CTA → Footer. The test exposed a bundler bug (a generated CSS reset outside Tailwind's layers cancelled `mx-auto`/padding), fixed in PR #23.
