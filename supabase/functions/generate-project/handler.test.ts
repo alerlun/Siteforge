@@ -338,3 +338,54 @@ Deno.test("a leadId that is not the caller's lead is a 404 before any credits or
   assertEquals(db.rpcCalls.length, 0);
   assertEquals(db.tables.projects.length, 0);
 });
+
+const HERO_ID = '33333333-3333-4333-8333-333333333331';
+const LOGO_ID = '33333333-3333-4333-8333-333333333332';
+const FOREIGN_ID = '33333333-3333-4333-8333-333333333333';
+
+function dbWithImages() {
+  const db = fakeDb();
+  db.tables.site_assets = [
+    { id: HERO_ID, user_id: 'user-1', kind: 'asset', role: 'hero', storage_path: 'user-1/hero.webp', width: 1920, height: 1080, created_at: '2026-12-13T10:00:00Z' },
+    { id: LOGO_ID, user_id: 'user-1', kind: 'asset', role: 'logo', storage_path: 'user-1/logo.webp', width: 400, height: 400, created_at: '2026-12-13T10:01:00Z' },
+    { id: FOREIGN_ID, user_id: 'someone-else', kind: 'asset', role: 'gallery', storage_path: 'someone-else/secret.webp', width: 800, height: 600, created_at: '2026-12-13T10:02:00Z' },
+  ];
+  return db;
+}
+
+const IMAGE_FILES: Record<string, string> = {
+  ...PORTFOLIO_FILES,
+  'src/pages/Home.jsx': `export default function Home() {
+  return <header><img src="{{IMG:logo}}" alt="Logo" /><div style={{ backgroundImage: "url('{{IMG:hero}}')" }}>Anna Berg</div><img src="{{IMG:gallery}}" alt="Invented" /></header>;
+}`,
+};
+
+Deno.test("uploaded images: placeholders become the caller's own image URLs in the saved files", async () => {
+  const db = dbWithImages();
+  const { handler, model } = handlerWith(db, portfolioModel(IMAGE_FILES));
+
+  const { events } = await readResponse(await handler(projectRequest({ ...PORTFOLIO_PROMPT, assetIds: [HERO_ID, LOGO_ID, FOREIGN_ID] })));
+
+  const result = events.find((e) => e.type === 'result');
+  assert(result, `no result event: ${JSON.stringify(events)}`);
+  const home = db.tables.project_versions[0].files['src/pages/Home.jsx'];
+  assert(home.includes('<img src="https://storage.test/site-assets/user-1/logo.webp" alt="Logo" />'), home);
+  assert(home.includes("url('https://storage.test/site-assets/user-1/hero.webp')"), home);
+  assertEquals(home.includes('{{IMG:'), false, home);
+  assertEquals(home.includes('alt="Invented"'), false, home);
+  assertEquals(result.files['src/pages/Home.jsx'], home);
+  // The model saw the caller's own images (512 px) and never the other user's.
+  const seen = JSON.stringify(model.requests);
+  assert(seen.includes('user-1/hero_512.webp') && seen.includes('user-1/logo_512.webp'), 'own images not shown');
+  assertEquals(seen.includes('secret'), false);
+});
+
+Deno.test("the reservation includes the caller's own images, not other users'", async () => {
+  const db = dbWithImages();
+  const { handler } = handlerWith(db, portfolioModel(IMAGE_FILES));
+
+  await readResponse(await handler(projectRequest({ ...PORTFOLIO_PROMPT, assetIds: [HERO_ID, LOGO_ID, FOREIGN_ID] })));
+
+  // 226050 for a build without history, plus 2 own images × 350 tokens × 1.1 margin.
+  assertEquals(db.rpcCalls[0], { name: 'reserve_credits', args: { p_user_id: 'user-1', p_amount: 226820, p_action: 'generation' } });
+});

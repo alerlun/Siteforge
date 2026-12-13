@@ -87,6 +87,8 @@ export const generateProjectSchema = z.object({
   options: generateOptionsSchema.optional().nullable(),
   sessionId: z.string().uuid().optional().nullable(),
   leadId: z.string().uuid().optional().nullable(),
+  // The chat's uploaded images (ticket 07); the server keeps only the caller's own.
+  assetIds: z.array(z.string().uuid()).max(40).optional().nullable(),
   history: z
     .array(z.object({ role: z.enum(['user', 'assistant', 'system']), content: z.string().max(4000) }))
     .max(40)

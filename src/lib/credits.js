@@ -45,7 +45,10 @@ export function estimateCredits(type = 'generation', chars = 0, images = {}) {
   let e;
   if (type === 'projectBuild') {
     const b = projectEstimate.build;
-    const input = b.baseInputTokens + Math.ceil(chars / b.textCharsPerToken) + b.fileGroups * b.fileGroupInputTokens;
+    // Only the plan call sees the images (generate-project/handler.ts projectBuildEstimate).
+    const imageTokens = Math.min(images.assets ?? 0, MAX_ASSETS) * ASSET_IMAGE_TOKENS
+      + Math.min(images.references ?? 0, MAX_REFERENCES) * REFERENCE_IMAGE_TOKENS;
+    const input = b.baseInputTokens + Math.ceil(chars / b.textCharsPerToken) + imageTokens + b.fileGroups * b.fileGroupInputTokens;
     const output = b.planOutputTokens + b.fileGroups * b.fileGroupOutputTokens;
     // Rounded like the server (generate-project/handler.ts computeCredits).
     return Math.ceil(Number(((input * CREDIT_RATES.inRate + output * CREDIT_RATES.outRate) * CREDIT_RATES.margin).toFixed(6)));
