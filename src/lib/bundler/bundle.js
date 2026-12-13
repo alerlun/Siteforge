@@ -155,7 +155,7 @@ export function createBundler({ loadVendor, tailwindRuntime }) {
       `def(${JSON.stringify(id)},${JSON.stringify(m.deps)},function(module,exports,require){\n${m.code}\n});`,
     );
     const js = `(function(){var process={env:{NODE_ENV:'production'}};\n${LOADER}\n${defs.join('\n')}\nreq(${JSON.stringify(ENTRY)});})();`;
-    const css = styles.join('\n');
+    const css = layeredCss(styles.join('\n'));
 
     const html = `<!DOCTYPE html>
 <html lang="en">
@@ -176,4 +176,15 @@ ${css ? `<style>${css.replace(/<\/style/gi, '<\\/style')}</style>` : ''}
   }
 
   return { bundle };
+}
+
+// Tailwind v4 puts its utilities in cascade layers, and CSS outside a layer beats every
+// layer whatever its specificity. A project's own reset (* { margin: 0; padding: 0 })
+// would then cancel mx-auto, px-4 and the like, so the project's CSS goes in the base
+// layer. @import rules must come before everything else to load, so they stay on top.
+const IMPORT_RE = /@import\s+(?:url\([^)]*\)|"[^"]*"|'[^']*')[^;]*;/g;
+function layeredCss(css) {
+  const imports = css.match(IMPORT_RE) ?? [];
+  const rest = css.replace(IMPORT_RE, '').trim();
+  return [...imports, rest ? `@layer base {\n${rest}\n}` : ''].filter(Boolean).join('\n');
 }
